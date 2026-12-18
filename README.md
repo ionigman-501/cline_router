@@ -103,7 +103,75 @@ Notes:
   and `--no-restart` to defer the restart.
 - Expired lease files are backed up as `dhcpd.leases.bak-<timestamp>`.
 
+## Emergency WAN kill switch (`protective_shell`)
+
+The `firewall` role deploys `/usr/local/sbin/protective_shell`, a Python 3
+kill switch that **blocks all outbound traffic on the WAN interface** —
+it cuts every open connection (router's own and forwarded LAN/VPN traffic)
+and prevents new ones:
+
+```bash
+protective_shell status      # is the block active?
+protective_shell on          # block everything outbound on the WAN
+protective_shell off         # remove the block
+protective_shell on -i eth0  # override the WAN interface
+protective_shell on --keep-conntrack   # skip the conntrack flush
+```
+
+How it works:
+
+- Creates a dedicated `inet protective_shell` nftables table with
+  `forward`/`output` chains at priority **-300**, so its
+  `oifname <WAN> counter drop` rules are evaluated *before* the main
+  filter table (priority 0) — including before its
+  `ct state established,related accept` rules.
+- Flushes the conntrack table so existing sessions are torn down
+  immediately instead of lingering until timeout.
+- The WAN interface defaults to `wan_interface` from
+  `group_vars/routers.yml` (written to `/etc/default/protective_shell`).
+- The block is **runtime-only**: a reboot, or any `ansible-playbook` run
+  (the managed `/etc/nftables.conf` starts with `flush ruleset`), clears
+  it automatically. The `counter` on each drop rule lets you watch
+  blocked packets via `protective_shell status`.
+
+> **Warning:** if you enable it while connected over the WAN interface
+> (e.g. WireGuard routed out the WAN, or SSH from the internet), you will
+> be cut off — use a LAN or console session to run `protective_shell off`.
+
+## Inbound WAN blocklist (`wan_block`)
+
+The `firewall` role also deploys `/usr/local/sbin/wan_block`, a Python 3
+tool that **blocks all inbound WAN traffic from a specific IP or subnet**
+and tears down that source's existing sessions:
+
+```bash
+wan_block add 203.0.113.66                  # block a single IP
+wan_block add 198.51.100.0/24 --note "scanners"
+wan_block add 2001:db8::/32                 # IPv6 works too
+wan_block remove 203.0.113.66               # unblock
+wan_block list                              # entries + live rules/counters
+wan_block apply                             # rebuild nftables from state file
+wan_block clear --yes                       # remove all blocks
+```
+
+How it works:
+
+- Entries are kept in `/etc/wan_blocklist.conf` (created once by Ansible,
+  then managed only by the tool — playbook runs never clobber it).
+- Every change atomically rebuilds a dedicated `inet wan_blocklist`
+  nftables table: named sets (`flags interval`, so CIDRs match) plus
+  `input`/`forward` chains at priority **-300** dropping
+  `iifname <WAN>` traffic from a blocked source — evaluated *before* the
+  main filter table, so even established sessions are cut.
+- `add` also deletes the source's conntrack entries (`conntrack -D`),
+  tearing down open sessions immediately (use `--keep-conntrack` to skip).
+- Blocks are **persistent**: `wan_blocklist.service` (oneshot, after
+  `nftables.service`) re-applies the list at every boot. The `counter`
+  on each drop rule lets you see blocked packet counts in `wan_block list`.
+
 ## WireGuard client onboarding
+
+
 
 1. On your client: `wg genkey | tee client.key | wg pubkey > client.pub`
 2. Add to `group_vars/routers.yml`:

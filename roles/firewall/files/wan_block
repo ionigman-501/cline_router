@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""wan_block - block inbound WAN traffic from an IP address or subnet.
+
+Adds/removes source addresses (single IP or CIDR) in a persistent
+blocklist. Blocked sources get ALL inbound traffic dropped on the WAN
+interface - input to the router and forwarded to LAN/WireGuard clients -
+and their existing sessions are torn down immediately (conntrack entries
+for that source are deleted).
+
+State lives in /etc/wan_blocklist.conf (one entry per line), which
+survives reboots and Ansible runs. At boot, wan_blocklist.service runs
+'wan_block apply' to rebuild the nftables table from that file.
+
+Implemented as a dedicated nftables table 'inet wan_blocklist' with
+named sets (interval flags, so CIDRs work) and input/forward chains at
+priority -300, i.e. BEFORE the main filter table (priority 0), so even
+established/related traffic from a blocked source is dropped.
+
+Must run as root.
+
+Usage:
+  wan_block add TARGET [--note "text"]   block an IP or CIDR (v4 or v6)
+  wan_block remove TARGET                unblock an IP or CIDR
+  wan_block list                         show blocklist + live rules
+  wan_block apply                        rebuild nftables from the state file
+  wan_block clear [--yes]                remove ALL blocks
+
+Options:
+  -i, --interface IFACE   override the WAN interface
+                          (default: WAN_IF from /etc/default/wan_block)
+  --note TEXT             comment stored alongside the entry
+  --keep-conntrack        do not tear down existing sessions when adding
+"""
+
+import argparse
+import ipaddress
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULTS_FILE = "/etc/default/wan_block"
+STATE_FILE = "/etc/wan_blocklist.conf"
+TABLE_FAMILY = "inet"
+TABLE_NAME = "wan_blocklist"
+# Must be lower than the main filter table's priority (0) so these drops
+# are evaluated before 'ct state established,related accept'.
+CHAIN_PRIORITY = -300
+IFACE_RE = re.compile(r"^[A-Za-z0-9._@-]{1,15}$")
+
+STATE_HEADER = (
+    "# Inbound WAN blocklist managed by /usr/local/sbin/wan_block.\n"
+    "# One entry per line: <ip-or-cidr>[ # note]. Re-applied at boot by\n"
+    "# wan_blocklist.service. Ansible creates this file once and never\n"
+    "# overwrites it - use the wan_block tool to edit it.\n"
+)
+
+# ---------------------------------------------------------------- utilities
+
+
+def die(msg, code=1):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def require_root():
+    if os.geteuid() != 0:
+        die("this tool must be run as root (use sudo)")
+
+
+def run(cmd, check=True):
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        die(f"command failed: {' '.join(cmd)}\n{err}")
+    return proc
+
+
+def nft(script):
+    """Run an nft script atomically: validate with 'nft -c -f' first."""
+    fd, path = tempfile.mkstemp(prefix=".wan_block.", suffix=".nft")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(script)
+        check = run(["nft", "-c", "-f", path], check=False)
+        if check.returncode != 0:
+            die(
+                "generated ruleset failed validation:\n"
+                + (check.stderr or check.stdout or "").strip()
+            )
+        run(["nft", "-f", path])
+    finally:
+        os.unlink(path)
+
+
+def default_wan_interface():
+    """Read WAN_IF from the Ansible-deployed defaults file."""
+    try:
+        with open(DEFAULTS_FILE) as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("WAN_IF="):
+                    iface = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if iface:
+                        return iface
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def validate_iface(iface):
+    if not iface or not IFACE_RE.match(iface):
+        die(f"invalid interface name: {iface!r}")
+    if not os.path.exists(f"/sys/class/net/{iface}"):
+        die(f"interface {iface!r} does not exist on this host")
+    return iface
+
+
+def table_exists():
+    proc = run(
+        ["nft", "list", "table", TABLE_FAMILY, TABLE_NAME], check=False,
+    )
+    return proc.returncode == 0
+
+
+def normalize_target(target):
+    """Validate and canonicalize an IP or CIDR. Returns (canonical, network).
+
+    Single addresses canonicalize to the bare IP (203.0.113.66); subnets
+    keep their prefix (198.51.100.0/24).
+    """
+    try:
+        net = ipaddress.ip_network(target.strip(), strict=False)
+    except ValueError as exc:
+        die(f"invalid IP/CIDR {target!r}: {exc}")
+    if net.prefixlen == net.max_prefixlen:
+        return str(net.network_address), net
+    return str(net), net
+
+
+def load_state():
+    """Read the state file. Returns {canonical_target: note}, file order."""
+    entries = {}
+    if not os.path.exists(STATE_FILE):
+        return entries
+    with open(STATE_FILE) as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            target, _, note = line.partition("#")
+            canonical, _ = normalize_target(target)
+            entries[canonical] = note.strip()
+    return entries
+
+
+def atomic_write_state(entries):
+    """Write the state file atomically (same-filesystem temp + rename)."""
+    directory = os.path.dirname(os.path.abspath(STATE_FILE)) or "/"
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".wan_block.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(STATE_HEADER)
+            for target, note in entries.items():
+                suffix = f"  # {note}" if note else ""
+                fh.write(f"{target}{suffix}\n")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STATE_FILE)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def teardown_conntrack(network):
+    """Delete conntrack entries to/from a blocked source (kills sessions)."""
+    if not shutil.which("conntrack"):
+        print(
+            "warning: 'conntrack' tool not found - existing sessions will "
+            "die on their own timeout. Install with: apt install conntrack",
+            file=sys.stderr,
+        )
+        return
+    family = "ipv4" if network.version == 4 else "ipv6"
+    killed = 0
+    # -s catches traffic sourced from the target; -d catches return/NAT'd
+    # flows where the target is the destination (e.g. inbound port forwards).
+    for flag in ("-s", "-d"):
+        proc = run(
+            ["conntrack", "-D", "-f", family, flag, str(network)],
+            check=False,
+        )
+        match = re.search(
+            r"\((\d+) flow entries", proc.stdout + proc.stderr,
+        )
+        if match:
+            killed += int(match.group(1))
+    plural = "y" if killed == 1 else "ies"
+    print(f"Tore down {killed} existing conntrack session entr{plural} "
+          f"for {network}.")
+
+# ------------------------------------------------------------ nftables table
+
+
+def build_table_script(iface, entries):
+    """Render the full wan_blocklist table for the given entries."""
+    v4 = sorted(t for t in entries if ":" not in t)
+    v6 = sorted(t for t in entries if ":" in t)
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    def set_block(name, atype, elems):
+        lines = [
+            f"    set {name} {{",
+            f"        type {atype};",
+            "        flags interval;",
+        ]
+        if elems:
+            quoted = ", ".join(f'"{e}"' for e in elems)
+            lines.append(f"        elements = {{ {quoted} }}")
+        lines.append("    }")
+        return "\n".join(lines)
+
+    def drop_rules(set_name, ip_keyword):
+        return (
+            f'        iifname "{iface}" {ip_keyword} saddr @{set_name} '
+            "counter drop"
+        )
+
+    chain_decl = (
+        f"        type filter hook {{hook}} priority {CHAIN_PRIORITY}; "
+        "policy accept;"
+    )
+    script = "\n".join([
+        f"table {TABLE_FAMILY} {TABLE_NAME} {{",
+        f"    # Inbound WAN blocklist - managed by wan_block, applied {stamp}",
+        set_block("blocked_v4", "ipv4_addr", v4),
+        set_block("blocked_v6", "ipv6_addr", v6),
+        "    chain input_kill {",
+        chain_decl.format(hook="input"),
+        drop_rules("blocked_v4", "ip"),
+        drop_rules("blocked_v6", "ip6"),
+        "    }",
+        "    chain forward_kill {",
+        chain_decl.format(hook="forward"),
+        drop_rules("blocked_v4", "ip"),
+        drop_rules("blocked_v6", "ip6"),
+        "    }",
+        "}",
+        "",
+    ])
+    return script
+
+
+def rebuild_table(iface):
+    """Atomically rebuild the table from the state file. Returns entries."""
+    entries = load_state()
+    script = (
+        f"delete table {TABLE_FAMILY} {TABLE_NAME} 2>/dev/null;\n"
+        + build_table_script(iface, entries)
+    )
+    nft(script)
+    return entries
+
+
+# ---------------------------------------------------------------- commands
+
+
+def cmd_add(target, note, iface, keep_conntrack):
+    canonical, network = normalize_target(target)
+    entries = load_state()
+    if canonical in entries:
+        existing = f" (note: {entries[canonical]})" if entries[canonical] else ""
+        print(f"{canonical} is already blocked{existing}.")
+        if note and note != entries[canonical]:
+            entries[canonical] = note
+            atomic_write_state(entries)
+            print("Note updated.")
+        return
+    entries[canonical] = note or ""
+    atomic_write_state(entries)
+    rebuild_table(iface)
+    if not keep_conntrack:
+        teardown_conntrack(network)
+    shown = f"{canonical} ({note})" if note else canonical
+    print(
+        f"BLOCKED inbound WAN traffic from {shown}. "
+        f"Persisted in {STATE_FILE}."
+    )
+
+
+def cmd_remove(target, iface):
+    canonical, _ = normalize_target(target)
+    entries = load_state()
+    if canonical not in entries:
+        print(f"{canonical} is not in the blocklist - nothing to do.")
+        return
+    del entries[canonical]
+    atomic_write_state(entries)
+    rebuild_table(iface)
+    print(f"UNBLOCKED {canonical}.")
+
+
+def cmd_list():
+    entries = load_state()
+    if entries:
+        print(f"Blocklist ({STATE_FILE}): {len(entries)} entries")
+        for target, note in entries.items():
+            suffix = f"  # {note}" if note else ""
+            print(f"  {target}{suffix}")
+    else:
+        print(f"Blocklist ({STATE_FILE}): empty")
+    if table_exists():
+        print("\nLive nftables rules:")
+        proc = run(["nft", "list", "table", TABLE_FAMILY, TABLE_NAME])
+        print(proc.stdout.rstrip())
+    else:
+        print(
+            "\nnftables table not loaded - run 'wan_block apply' "
+            "(happens automatically at boot)."
+        )
+
+
+def cmd_apply(iface):
+    entries = rebuild_table(iface)
+    print(
+        f"Applied {len(entries)} blocklist entries to table "
+        f"{TABLE_FAMILY} {TABLE_NAME} (WAN: {iface})."
+    )
+
+
+def cmd_clear(iface, assume_yes):
+    entries = load_state()
+    if not entries and not table_exists():
+        print("Blocklist is already empty - nothing to do.")
+        return
+    if not assume_yes:
+        answer = input(
+            f"Remove ALL {len(entries)} blocklist entries? [y/N] "
+        ).strip().lower()
+        if answer not in ("y", "yes"):
+            print("Aborted.")
+            return
+    atomic_write_state({})
+    if table_exists():
+        nft(f"delete table {TABLE_FAMILY} {TABLE_NAME}\n")
+    print("Blocklist cleared - all sources unblocked.")
+
+
+# ------------------------------------------------------------------- main
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="wan_block",
+        description="Block inbound WAN traffic from an IP or subnet.",
+    )
+    parser.add_argument(
+        "-i", "--interface",
+        help="WAN interface (default: from /etc/default/wan_block)",
+    )
+    parser.add_argument("--note", help="comment stored with a blocklist entry")
+    parser.add_argument(
+        "--keep-conntrack", action="store_true",
+        help="do not tear down existing sessions when adding",
+    )
+    parser.add_argument(
+        "--yes", action="store_true", help="assume yes for 'clear'",
+    )
+    parser.add_argument(
+        "command", choices=["add", "remove", "list", "apply", "clear"],
+        help="add/remove a block, list entries, re-apply state, clear all",
+    )
+    parser.add_argument(
+        "target", nargs="?",
+        help="IP address or CIDR subnet (required for add/remove)",
+    )
+    args = parser.parse_args()
+
+    require_root()
+    if shutil.which("nft") is None:
+        die("nft not found in PATH - is the nftables package installed?")
+
+    if args.command == "list":
+        cmd_list()
+        return
+
+    iface = validate_iface(
+        args.interface or default_wan_interface()
+        or die(
+            "no WAN interface: pass --interface or set WAN_IF in "
+            f"{DEFAULTS_FILE}"
+        )
+    )
+
+    if args.command == "apply":
+        cmd_apply(iface)
+    elif args.command == "clear":
+        cmd_clear(iface, args.yes)
+    else:
+        if not args.target:
+            die(f"TARGET is required: wan_block {args.command} <ip-or-cidr>")
+        if args.command == "add":
+            cmd_add(args.target, args.note, iface, args.keep_conntrack)
+        else:
+            cmd_remove(args.target, iface)
+
+
+if __name__ == "__main__":
+    main()
+

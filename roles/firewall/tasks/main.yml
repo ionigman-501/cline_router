@@ -1,7 +1,9 @@
 ---
-- name: Install nftables
+- name: Install nftables and conntrack
   ansible.builtin.apt:
-    name: nftables
+    name:
+      - nftables
+      - conntrack
     state: present
 
 - name: Remove default firewalld/iptables-persistent if present
@@ -26,3 +28,64 @@
     name: nftables
     state: started
     enabled: true
+
+- name: Deploy protective_shell defaults (WAN interface for the kill switch)
+  ansible.builtin.template:
+    src: protective_shell.default.j2
+    dest: /etc/default/protective_shell
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Deploy protective_shell emergency WAN kill-switch tool
+  ansible.builtin.copy:
+    src: protective_shell
+    dest: /usr/local/sbin/protective_shell
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy wan_block defaults (WAN interface for the inbound blocklist)
+  ansible.builtin.template:
+    src: wan_block.default.j2
+    dest: /etc/default/wan_block
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create wan_block state file (managed at runtime by wan_block)
+  ansible.builtin.copy:
+    dest: /etc/wan_blocklist.conf
+    content: |
+      # Inbound WAN blocklist managed by /usr/local/sbin/wan_block.
+      # One entry per line: <ip-or-cidr>[ # note]. Re-applied at boot by
+      # wan_blocklist.service. Ansible creates this file once and never
+      # overwrites it - use the wan_block tool to edit it.
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+
+- name: Deploy wan_block inbound WAN blocklist tool
+  ansible.builtin.copy:
+    src: wan_block
+    dest: /usr/local/sbin/wan_block
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy wan_blocklist boot service (re-applies the blocklist)
+  ansible.builtin.template:
+    src: wan_blocklist.service.j2
+    dest: /etc/systemd/system/wan_blocklist.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd and restart wan_blocklist
+
+- name: Enable wan_blocklist service
+  ansible.builtin.service:
+    name: wan_blocklist
+    state: started
+    enabled: true
+

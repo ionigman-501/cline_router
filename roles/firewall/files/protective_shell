@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""protective_shell - emergency WAN kill switch for the router.
+
+When enabled, ALL outbound traffic on the WAN interface is dropped:
+existing connections are interrupted (conntrack state is flushed) and
+no new connections can be established - from the router itself or from
+any LAN/WireGuard client forwarding through it.
+
+Implemented as a dedicated nftables table 'inet protective_shell' whose
+forward/output chains run at priority -300, i.e. BEFORE the main filter
+table (priority 0), so even established/related traffic is dropped.
+
+Must run as root. Designed for the Ansible-managed Debian router in this
+repo. The block is runtime-only: a reboot, or any ansible-playbook run
+(the managed /etc/nftables.conf starts with 'flush ruleset'), clears it.
+
+Usage:
+  protective_shell on      [-i IFACE] [--keep-conntrack]   enable the block
+  protective_shell off                                     remove the block
+  protective_shell status                                  show block state
+
+Options:
+  -i, --interface IFACE   override the WAN interface
+                          (default: WAN_IF from /etc/default/protective_shell)
+  --keep-conntrack        do not flush conntrack when enabling (existing
+                          sessions still die, but only once they time out
+                          or the peer gives up)
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+DEFAULTS_FILE = "/etc/default/protective_shell"
+TABLE_FAMILY = "inet"
+TABLE_NAME = "protective_shell"
+# Must be lower than the main filter table's priority (0) so this drop
+# is evaluated before 'ct state established,related accept'.
+CHAIN_PRIORITY = -300
+IFACE_RE = re.compile(r"^[A-Za-z0-9._@-]{1,15}$")
+
+# ---------------------------------------------------------------- utilities
+
+
+def die(msg, code=1):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def require_root():
+    if os.geteuid() != 0:
+        die("this tool must be run as root (use sudo)")
+
+
+def run(cmd, check=True):
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        die(f"command failed: {' '.join(cmd)}\n{err}")
+    return proc
+
+
+def nft(script):
+    """Run an nft script atomically: validate with 'nft -c -f' first."""
+    fd, path = tempfile.mkstemp(prefix=".protective_shell.", suffix=".nft")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(script)
+        check = run(["nft", "-c", "-f", path], check=False)
+        if check.returncode != 0:
+            die(
+                "generated ruleset failed validation:\n"
+                + (check.stderr or check.stdout or "").strip()
+            )
+        run(["nft", "-f", path])
+    finally:
+        os.unlink(path)
+
+
+def default_wan_interface():
+    """Read WAN_IF from the Ansible-deployed defaults file."""
+    try:
+        with open(DEFAULTS_FILE) as fh:
+            for line in fh:
+                line = line.strip()
+                if line.startswith("WAN_IF="):
+                    iface = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if iface:
+                        return iface
+    except FileNotFoundError:
+        pass
+    return None
+
+
+def validate_iface(iface):
+    if not iface or not IFACE_RE.match(iface):
+        die(f"invalid interface name: {iface!r}")
+    if not os.path.exists(f"/sys/class/net/{iface}"):
+        die(f"interface {iface!r} does not exist on this host")
+    return iface
+
+
+def table_exists():
+    proc = run(
+        ["nft", "list", "table", TABLE_FAMILY, TABLE_NAME], check=False,
+    )
+    return proc.returncode == 0
+
+
+def flush_conntrack():
+    if shutil.which("conntrack"):
+        run(["conntrack", "-F"], check=False)
+        print("Flushed conntrack table (existing sessions destroyed).")
+    else:
+        print(
+            "warning: 'conntrack' tool not found - kernel state will expire "
+            "on its own. Install with: apt install conntrack",
+            file=sys.stderr,
+        )
+
+
+# ---------------------------------------------------------------- commands
+
+
+def cmd_on(iface, keep_conntrack):
+    if table_exists():
+        print(f"protective_shell is ALREADY ACTIVE - re-applying on {iface}.")
+    script = f"""table {TABLE_FAMILY} {TABLE_NAME} {{
+    # Emergency WAN kill switch - managed by /usr/local/sbin/protective_shell
+    chain forward_kill {{
+        type filter hook forward priority {CHAIN_PRIORITY}; policy accept;
+        oifname "{iface}" counter drop
+    }}
+    chain output_kill {{
+        type filter hook output priority {CHAIN_PRIORITY}; policy accept;
+        oifname "{iface}" counter drop
+    }}
+}}
+"""
+    # 'delete table ... 2>/dev/null' makes re-enabling idempotent/atomic.
+    nft(
+        f"delete table {TABLE_FAMILY} {TABLE_NAME} 2>/dev/null;\n" + script
+    )
+    if not keep_conntrack:
+        flush_conntrack()
+    print(
+        f"protective_shell ACTIVE: all outbound traffic on {iface} is "
+        "dropped (router + forwarded)."
+    )
+    print(
+        "NOTE: if you are connected over the WAN interface you are now cut "
+        "off - use the LAN or console. 'protective_shell off' (or a reboot) "
+        "restores traffic."
+    )
+
+
+def cmd_off():
+    if not table_exists():
+        print("protective_shell is not active - nothing to do.")
+        return
+    nft(f"delete table {TABLE_FAMILY} {TABLE_NAME}\n")
+    print("protective_shell OFF: normal firewall rules are in effect again.")
+
+
+def cmd_status():
+    if not table_exists():
+        print("protective_shell: INACTIVE (normal firewall rules in effect)")
+        return
+    print("protective_shell: ACTIVE - outbound WAN traffic is being dropped")
+    proc = run(["nft", "list", "table", TABLE_FAMILY, TABLE_NAME])
+    print(proc.stdout.rstrip())
+
+# ------------------------------------------------------------------- main
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="protective_shell",
+        description="Emergency WAN kill switch: block all outbound traffic.",
+    )
+    parser.add_argument(
+        "-i", "--interface",
+        help="WAN interface (default: from /etc/default/protective_shell)",
+    )
+    parser.add_argument(
+        "--keep-conntrack", action="store_true",
+        help="do not flush conntrack when enabling",
+    )
+    parser.add_argument(
+        "command", choices=["on", "off", "status"],
+        help="on: block, off: unblock, status: show state",
+    )
+    args = parser.parse_args()
+
+    require_root()
+    if shutil.which("nft") is None:
+        die("nft not found in PATH - is the nftables package installed?")
+
+    if args.command == "on":
+        iface = args.interface or default_wan_interface()
+        if not iface:
+            die(
+                "no WAN interface: pass --interface or set WAN_IF in "
+                f"{DEFAULTS_FILE}"
+            )
+        cmd_on(validate_iface(iface), args.keep_conntrack)
+    elif args.command == "off":
+        cmd_off()
+    else:
+        cmd_status()
+
+
+if __name__ == "__main__":
+    main()

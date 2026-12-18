@@ -1,0 +1,15 @@
+[Unit]
+# Deployed by Ansible (roles/firewall) - re-applies the persistent inbound
+# WAN blocklist (/etc/wan_blocklist.conf, managed by wan_block) after the
+# nftables service loads /etc/nftables.conf (which flushes the ruleset).
+Description=Apply inbound WAN blocklist (wan_block)
+After=nftables.service
+Requires=nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/wan_block apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

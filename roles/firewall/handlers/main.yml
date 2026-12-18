@@ -3,3 +3,10 @@
   ansible.builtin.service:
     name: nftables
     state: restarted
+
+- name: Reload systemd and restart wan_blocklist
+  ansible.builtin.systemd_service:
+    name: wan_blocklist
+    state: restarted
+    daemon_reload: true
+
