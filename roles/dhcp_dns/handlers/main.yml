@@ -4,11 +4,6 @@
     name: bind9
     state: restarted
 
-- name: Reload bind9
-  ansible.builtin.service:
-    name: bind9
-    state: reloaded
-
 - name: Restart kea-dhcp4-server
   ansible.builtin.service:
     name: kea-dhcp4-server

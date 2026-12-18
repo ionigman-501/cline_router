@@ -40,16 +40,26 @@
         ],
         // Merged from dhcp_static_hosts (group_vars) plus runtime
         // reservations in /etc/kea/kea-reservations.json (managed by
-        // dhcp-leases; slurped at playbook time so runs never clobber it)
+        // dhcp-leases; slurped at playbook time so runs never clobber it).
+        // Deduped by IP and MAC (Kea rejects duplicate reservations);
+        // declared static hosts win, matching dhcp-leases' own merge.
         "reservations": [
-{% set merged = [] %}
+{% set ns = namespace(reservations=[], seen_ips=[], seen_macs=[]) %}
 {% for host in dhcp_static_hosts %}
-{%   set _ = merged.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name, "managed-by": "ansible"}) %}
+{%   if host.ip not in ns.seen_ips and host.mac not in ns.seen_macs %}
+{%     set _ = ns.seen_ips.append(host.ip) %}
+{%     set _ = ns.seen_macs.append(host.mac) %}
+{%     set _ = ns.reservations.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name}) %}
+{%   endif %}
 {% endfor %}
 {% for host in kea_runtime_reservations | default([]) %}
-{%   set _ = merged.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name}) %}
+{%   if host.ip not in ns.seen_ips and host.mac not in ns.seen_macs %}
+{%     set _ = ns.seen_ips.append(host.ip) %}
+{%     set _ = ns.seen_macs.append(host.mac) %}
+{%     set _ = ns.reservations.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name}) %}
+{%   endif %}
 {% endfor %}
-{% for res in merged %}
+{% for res in ns.reservations %}
           {
             "hw-address": "{{ res['hw-address'] }}",
             "ip-address": "{{ res['ip-address'] }}",

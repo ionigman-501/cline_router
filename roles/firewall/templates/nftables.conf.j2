@@ -71,9 +71,11 @@ table inet filter {
         ct state established,related accept
         ct state invalid drop
 
-        # LAN -> anywhere
+        # LAN -> anywhere (anti-spoofing check must come before the accept;
+        # rate-limited log, then unconditional counter drop)
+        iif $LAN_IF oif $WAN_IF ip saddr != $LAN_NET limit rate 5/minute log prefix "NFT-SPOOF-DROP: " level warn
+        iif $LAN_IF oif $WAN_IF ip saddr != $LAN_NET counter drop
         iif $LAN_IF oif $WAN_IF accept
-        iif $LAN_IF oif $WAN_IF ip saddr != $LAN_NET drop
 
 {% if wireguard_enabled %}
         # WireGuard <-> WAN and LAN

@@ -71,7 +71,7 @@ wireguard_address: 10.44.0.1/24
 wireguard_network: 10.44.0.0/24
 # Generate the private key on the router and paste the public key here,
 # or leave wireguard_private_key empty to have the playbook generate a keypair
-# on first run (public key is then printed in the run output).
+# on first run. The server public key is printed on every run for client configs.
 wireguard_private_key: ""
 wireguard_peers: []
 #  wireguard_peers:

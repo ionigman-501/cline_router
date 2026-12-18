@@ -55,8 +55,10 @@
     owner: root
     group: bind
     mode: "0640"
-    validate: "named-checkzone -o ignore %s %s"
-  notify: Reload bind9
+    validate: "named-checkzone {{ dns_domain }} %s"
+  # Restart (not reload): BIND refuses to reload a master zone whose serial
+  # has decreased, and the content-hash serial is not monotonic.
+  notify: Restart bind9
 
 - name: Deploy reverse zone file
   ansible.builtin.template:
@@ -65,8 +67,8 @@
     owner: root
     group: bind
     mode: "0640"
-    validate: "named-checkzone -o ignore %s %s"
-  notify: Reload bind9
+    validate: "named-checkzone {{ dns_reverse_zone }} %s"
+  notify: Restart bind9
 
 - name: Ensure Kea directories exist
   ansible.builtin.file:

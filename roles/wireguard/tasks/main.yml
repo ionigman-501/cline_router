@@ -9,45 +9,8 @@
 
     - name: Generate WireGuard private key on the router
       ansible.builtin.shell:
-        cmd: wg genkey | tee /etc/wireguard/private.key | wg pubkey > /etc/wireguard/public.key
+        cmd: wg genkey > /etc/wireguard/private.key
         creates: /etc/wireguard/private.key
-      when: wireguard_private_key | length == 0
-
-    - name: Set permissions on generated keys
-      ansible.builtin.file:
-        path: "{{ item }}"
-        owner: root
-        group: root
-        mode: "0600"
-      loop:
-        - /etc/wireguard/private.key
-        - /etc/wireguard/public.key
-      when: wireguard_private_key | length == 0
-
-    - name: Read generated public key (for client configs)
-      ansible.builtin.slurp:
-        src: /etc/wireguard/public.key
-      register: wg_pubkey_file
-      when: wireguard_private_key | length == 0
-
-    - name: Read generated private key
-      ansible.builtin.slurp:
-        src: /etc/wireguard/private.key
-      register: wg_privkey_file
-      when: wireguard_private_key | length == 0
-
-    - name: Set effective WireGuard private key fact
-      ansible.builtin.set_fact:
-        wg_private_key: >-
-          {{ wireguard_private_key if wireguard_private_key | length > 0
-             else (wg_privkey_file.content | b64decode | trim) }}
-
-    - name: Show generated public key
-      ansible.builtin.debug:
-        msg: >-
-          WireGuard server public key:
-          {{ wg_pubkey_file.content | b64decode | trim }}
-          — use this in your client configs.
       when: wireguard_private_key | length == 0
 
     - name: Write WireGuard private key from variable
@@ -58,6 +21,45 @@
         group: root
         mode: "0600"
       when: wireguard_private_key | length > 0
+
+    - name: Set permissions on the private key
+      ansible.builtin.file:
+        path: /etc/wireguard/private.key
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Derive public key from the private key
+      ansible.builtin.shell:
+        cmd: wg pubkey < /etc/wireguard/private.key > /etc/wireguard/public.key
+      changed_when: false
+
+    - name: Read private key for the wg0 config
+      ansible.builtin.slurp:
+        src: /etc/wireguard/private.key
+      register: wg_privkey_file
+      failed_when: false
+      no_log: true
+
+    - name: Set WireGuard private key fact
+      ansible.builtin.set_fact:
+        wg_private_key: "{{ wg_privkey_file.content | default('', true) | b64decode | trim }}"
+      no_log: true
+
+    - name: Read server public key (for client configs)
+      ansible.builtin.slurp:
+        src: /etc/wireguard/public.key
+      register: wg_pubkey_file
+      failed_when: false
+      changed_when: false
+
+    - name: Show server public key
+      ansible.builtin.debug:
+        msg: >-
+          WireGuard server public key:
+          {{ wg_pubkey_file.content | b64decode | trim }}
+          — use this in your client configs.
+      when: wg_pubkey_file.content is defined
 
     - name: Deploy wg0 interface config
       ansible.builtin.template:

@@ -233,7 +233,7 @@ How it works:
    DNS = 192.168.1.1
 
    [Peer]
-   PublicKey = <server public key, printed by the first Ansible run>
+   PublicKey = <server public key, printed on every Ansible run>
    Endpoint = <wan-ip-or-ddns>:51820
    AllowedIPs = 0.0.0.0/0        # route-all, or 192.168.1.0/24 for LAN-only
    PersistentKeepalive = 25
