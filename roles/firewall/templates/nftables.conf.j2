@@ -1,0 +1,101 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible — do not edit by hand
+
+flush ruleset
+
+# WAN interface name (for interface-matching rules)
+define WAN_IF = {{ wan_interface }}
+define LAN_IF = {{ lan_interface }}
+define LAN_NET = {{ lan_network }}
+
+table inet filter {
+    chain input {
+        type filter hook input priority 0; policy drop;
+
+        # Loopback always allowed
+        iif lo accept
+
+        # Established/related connections
+        ct state established,related accept
+        ct state invalid drop
+
+        # ICMP/ICMPv6 essentials
+        ip protocol icmp accept
+        ip6 nexthdr icmpv6 accept
+
+        # SSH
+        tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
+
+        # DHCP server (dnsmasq binds udp/67)
+        iif $LAN_IF udp dport 67 accept
+
+        # DNS for LAN clients
+        iif $LAN_IF tcp dport 53 accept
+        iif $LAN_IF udp dport 53 accept
+
+{% if wireguard_enabled %}
+        # WireGuard (UDP, no connection tracking needed — WG handles auth)
+        udp dport {{ wireguard_port }} accept
+{% endif %}
+
+        # Extra services on the router reachable from LAN
+{% for port in firewall_lan_tcp_allowed %}
+        iif $LAN_IF tcp dport {{ port }} accept
+{% endfor %}
+{% for port in firewall_lan_udp_allowed %}
+        iif $LAN_IF udp dport {{ port }} accept
+{% endfor %}
+
+        # Trusted LAN hosts get full access to the router itself
+{% for host in firewall_trusted_lan_hosts %}
+        iif $LAN_IF ip saddr {{ host }} accept
+{% endfor %}
+
+        # Ports explicitly opened to the WAN (use sparingly!)
+{% for port in firewall_wan_tcp_allowed %}
+        iif $WAN_IF tcp dport {{ port }} accept
+{% endfor %}
+
+        # Log and drop everything else (rate-limited)
+        limit rate 5/minute log prefix "NFT-INPUT-DROP: " level warn
+        drop
+    }
+
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+
+        ct state established,related accept
+        ct state invalid drop
+
+        # LAN -> anywhere
+        iif $LAN_IF oif $WAN_IF accept
+        iif $LAN_IF oif $WAN_IF ip saddr != $LAN_NET drop
+
+{% if wireguard_enabled %}
+        # WireGuard <-> WAN and LAN
+        iif {{ wireguard_interface }} oif $WAN_IF accept
+        iif {{ wireguard_interface }} oif $LAN_IF accept
+        iif $LAN_IF oif {{ wireguard_interface }} accept
+{% endif %}
+
+        limit rate 5/minute log prefix "NFT-FORWARD-DROP: " level warn
+        drop
+    }
+
+    chain output {
+        type filter hook output priority 0; policy accept;
+    }
+}
+
+table ip nat {
+    chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        oifname $WAN_IF masquerade
+    }
+
+    chain prerouting {
+        type nat hook prerouting priority -100; policy accept;
+        # Add port forwards here, e.g.:
+        # iifname $WAN_IF tcp dport 8080 dnat to 192.168.1.50:80
+    }
+}

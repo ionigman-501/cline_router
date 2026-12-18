@@ -1,0 +1,38 @@
+# Managed by Ansible — do not edit by hand
+
+# --- General ---
+domain-needed
+bogus-priv
+no-resolv
+no-poll
+domain={{ dnsmasq_domain }}
+expand-hosts
+
+# Bind only to LAN + loopback
+interface={{ lan_interface }},lo
+bind-interfaces
+
+# --- Upstream DNS ---
+{% for server in dnsmasq_upstream_dns %}
+server={{ server }}
+{% endfor %}
+
+# Cache size (you have 64GB RAM — go big)
+cache-size=10000
+
+# --- DHCP ---
+dhcp-authoritative
+dhcp-range={{ dnsmasq_dhcp_start }},{{ dnsmasq_dhcp_end }},{{ lan_netmask }},{{ dnsmasq_dhcp_lease_time }}
+dhcp-option=option:router,{{ lan_ip }}
+dhcp-option=option:dns-server,{{ lan_ip }}
+dhcp-leasefile=/var/lib/misc/dnsmasq.leases
+
+# --- Static leases ---
+{% for host in dnsmasq_static_hosts %}
+dhcp-host={{ host.mac }},{{ host.ip }},{{ host.name }}
+{% endfor %}
+
+# --- Extra host records ---
+{% for host in dnsmasq_static_hosts %}
+address=/{{ host.name }}.{{ dnsmasq_domain }}/{{ host.ip }}
+{% endfor %}

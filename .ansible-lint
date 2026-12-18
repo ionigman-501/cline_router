@@ -1,0 +1,9 @@
+---
+profile: production
+skip_list:
+  - fqcn[action-core]        # roles use ansible.builtin FQCNs; kept for safety
+warn_list:
+  - no-changed-when
+  - risky-shell-pipe
+exclude_paths:
+  - .git/

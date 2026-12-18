@@ -1,0 +1,18 @@
+# Managed by Ansible — do not edit by hand
+[Interface]
+PrivateKey = {{ wg_private_key }}
+
+Address = {{ wireguard_address }}
+ListenPort = {{ wireguard_port }}
+# NAT/forwarding for VPN traffic is handled by /etc/nftables.conf (firewall role)
+
+{% for peer in wireguard_peers %}
+[Peer]
+# {{ peer.name }}
+PublicKey = {{ peer.public_key }}
+AllowedIPs = {{ peer.allowed_ips }}
+{% if peer.preshared_key is defined %}
+PresharedKey = {{ peer.preshared_key }}
+{% endif %}
+
+{% endfor %}

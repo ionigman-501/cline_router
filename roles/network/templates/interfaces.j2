@@ -1,0 +1,19 @@
+# Managed by Ansible — do not edit by hand
+source /etc/network/interfaces.d/*
+
+auto lo
+iface lo inet loopback
+
+# --- WAN (Intel X550 port 1) ---
+auto {{ wan_interface }}
+iface {{ wan_interface }} inet {{ 'dhcp' if wan_method == 'dhcp' else 'static' }}
+{% if wan_method != 'dhcp' %}
+    address {{ wan_address }}
+    gateway {{ wan_gateway }}
+{% endif %}
+
+# --- LAN (Intel X550 port 2) ---
+auto {{ lan_interface }}
+iface {{ lan_interface }} inet static
+    address {{ lan_address }}
+    broadcast {{ lan_broadcast }}

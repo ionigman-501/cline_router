@@ -1,0 +1,18 @@
+---
+# Main playbook — apply all roles to the router(s)
+- name: Configure Debian router (Lenovo M920x + X550-T2)
+  hosts: routers
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: common
+      tags: [common]
+    - role: network
+      tags: [network]
+    - role: firewall
+      tags: [firewall]
+    - role: dhcp_dns
+      tags: [dhcp, dns, dnsmasq]
+    - role: wireguard
+      tags: [wireguard, vpn]

@@ -1,0 +1,91 @@
+---
+# ============================================================
+# Router configuration — edit everything here
+# ============================================================
+
+# --- Network interfaces (Intel X550-T2, ixgbe driver) ---
+# On Debian 13 predictable names are typically enp2s0f0 / enp2s0f1 for the
+# X550-T2 (PCI slot 2). Run `ip link` on the box to confirm before applying.
+wan_interface: enp2s0f0
+lan_interface: enp2s0f1
+
+# --- WAN settings ---
+# "dhcp" for typical ISP, or set a static config:
+wan_method: dhcp
+# wan_address: 203.0.113.10/29
+# wan_gateway: 203.0.113.9
+# wan_dns:
+#   - 1.1.1.1
+#   - 9.9.9.9
+
+# --- LAN settings ---
+lan_address: 192.168.1.1/24
+lan_ip: 192.168.1.1
+lan_netmask: 255.255.255.0
+lan_network: 192.168.1.0/24
+lan_broadcast: 192.168.1.255
+
+# --- Sysctl / routing ---
+sysctl_extras: {}
+#  sysctl_extras:
+#    net.ipv4.tcp_congestion_control: bbr
+
+# --- SSH hardening ---
+ssh_permit_root_login: "prohibit-password"   # switch to "no" once you have a sudo user
+ssh_password_authentication: true          # set false after deploying your key
+ssh_port: 22
+ssh_admin_users:
+  - root
+# ssh_authorized_keys:
+#   - "ssh-ed25519 AAAA... you@laptop"
+
+# --- Firewall ---
+firewall_wan_tcp_allowed: []        # extra ports to expose on WAN (avoid!)
+firewall_lan_tcp_allowed: []        # extra ports LAN hosts may hit on the router
+firewall_lan_udp_allowed: []
+firewall_trusted_lan_hosts: []      # LAN IPs allowed full access to the router
+
+# --- dnsmasq (DHCP + DNS for LAN) ---
+dnsmasq_dhcp_start: 192.168.1.100
+dnsmasq_dhcp_end: 192.168.1.200
+dnsmasq_dhcp_lease_time: 12h
+dnsmasq_domain: lan
+dnsmasq_upstream_dns:
+  - 1.1.1.1
+  - 9.9.9.9
+dnsmasq_static_hosts: []
+#  dnsmasq_static_hosts:
+#    - { ip: 192.168.1.50, mac: "aa:bb:cc:dd:ee:ff", name: printer }
+
+# --- WireGuard ---
+wireguard_enabled: true
+wireguard_port: 51820
+wireguard_interface: wg0
+wireguard_address: 10.44.0.1/24
+wireguard_network: 10.44.0.0/24
+# Generate the private key on the router and paste the public key here,
+# or leave wireguard_private_key empty to have the playbook generate a keypair
+# on first run (public key is then printed in the run output).
+wireguard_private_key: ""
+wireguard_peers: []
+#  wireguard_peers:
+#    - name: laptop
+#      public_key: "PEER_PUBLIC_KEY"
+#      address: 10.44.0.2/32
+#      allowed_ips: "10.44.0.2/32"
+
+# --- APT / unattended upgrades ---
+apt_packages_common:
+  - vim
+  - curl
+  - wget
+  - htop
+  - iotop
+  - iftop
+  - tcpdump
+  - ethtool
+  - mtr-tiny
+  - dnsutils
+  - git
+  - unattended-upgrades
+  - apt-listchanges

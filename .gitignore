@@ -1,0 +1,19 @@
+# Ansible
+*.retry
+.galaxy_install_info
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets — never commit keys or host-specific secrets
+*.pem
+*.key
+wireguard_private_key*
+inventory/group_vars/*_vault.yml
+vault.yml
+
+# OS
+Thumbs.db
+.DS_Store

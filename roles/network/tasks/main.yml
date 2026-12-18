@@ -1,0 +1,29 @@
+---
+- name: Install ifupdown
+  ansible.builtin.apt:
+    name: ifupdown
+    state: present
+
+- name: Configure network interfaces
+  ansible.builtin.template:
+    src: interfaces.j2
+    dest: /etc/network/interfaces
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload networking
+
+- name: Enable networking service
+  ansible.builtin.service:
+    name: networking
+    state: started
+    enabled: true
+
+- name: Set ring buffer sizes for X550 (ixgbe)
+  ansible.builtin.command:
+    cmd: "ethtool -G {{ item }} rx 4096 tx 4096"
+  loop:
+    - "{{ wan_interface }}"
+    - "{{ lan_interface }}"
+  changed_when: false
+  failed_when: false

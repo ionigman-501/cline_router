@@ -1,0 +1,75 @@
+---
+- name: WireGuard tasks
+  when: wireguard_enabled | bool
+  block:
+    - name: Install wireguard
+      ansible.builtin.apt:
+        name: wireguard
+        state: present
+
+    - name: Generate WireGuard private key on the router
+      ansible.builtin.shell:
+        cmd: wg genkey | tee /etc/wireguard/private.key | wg pubkey > /etc/wireguard/public.key
+        creates: /etc/wireguard/private.key
+      when: wireguard_private_key | length == 0
+
+    - name: Set permissions on generated keys
+      ansible.builtin.file:
+        path: "{{ item }}"
+        owner: root
+        group: root
+        mode: "0600"
+      loop:
+        - /etc/wireguard/private.key
+        - /etc/wireguard/public.key
+      when: wireguard_private_key | length == 0
+
+    - name: Read generated public key (for client configs)
+      ansible.builtin.slurp:
+        src: /etc/wireguard/public.key
+      register: wg_pubkey_file
+      when: wireguard_private_key | length == 0
+
+    - name: Read generated private key
+      ansible.builtin.slurp:
+        src: /etc/wireguard/private.key
+      register: wg_privkey_file
+      when: wireguard_private_key | length == 0
+
+    - name: Set effective WireGuard private key fact
+      ansible.builtin.set_fact:
+        wg_private_key: >-
+          {{ wireguard_private_key if wireguard_private_key | length > 0
+             else (wg_privkey_file.content | b64decode | trim) }}
+
+    - name: Show generated public key
+      ansible.builtin.debug:
+        msg: >-
+          WireGuard server public key:
+          {{ wg_pubkey_file.content | b64decode | trim }}
+          — use this in your client configs.
+      when: wireguard_private_key | length == 0
+
+    - name: Write WireGuard private key from variable
+      ansible.builtin.copy:
+        content: "{{ wireguard_private_key }}\n"
+        dest: /etc/wireguard/private.key
+        owner: root
+        group: root
+        mode: "0600"
+      when: wireguard_private_key | length > 0
+
+    - name: Deploy wg0 interface config
+      ansible.builtin.template:
+        src: wg0.conf.j2
+        dest: "/etc/wireguard/{{ wireguard_interface }}.conf"
+        owner: root
+        group: root
+        mode: "0600"
+      notify: Restart wireguard
+
+    - name: Enable and start wireguard
+      ansible.builtin.service:
+        name: "wg-quick@{{ wireguard_interface }}"
+        state: started
+        enabled: true
