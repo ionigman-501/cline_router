@@ -1,9 +1,7 @@
 # cline_router — Ansible-managed Debian router
 
 * To Do:
-- telegraf
-- packet inspection / logging?
-- elk / tcpdump?
+- netflows and telegraf
 
 
 
