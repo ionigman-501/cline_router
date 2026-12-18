@@ -67,6 +67,18 @@
     mode: "0644"
   notify: Restart isc-dhcp-server
 
+- name: Create DHCP reservations include file (managed at runtime by dhcp-leases)
+  ansible.builtin.copy:
+    dest: /etc/dhcp/dhcpd.reservations
+    content: |
+      # Host reservations managed by /usr/local/sbin/dhcp-leases.
+      # Included from /etc/dhcp/dhcpd.conf. Ansible creates this file once
+      # and never overwrites it - use the dhcp-leases tool to edit it.
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+
 - name: Deploy dhcpd configuration
   ansible.builtin.template:
     src: dhcpd.conf.j2
@@ -88,4 +100,12 @@
     name: isc-dhcp-server
     state: started
     enabled: true
+
+- name: Deploy dhcp-leases management tool
+  ansible.builtin.copy:
+    src: dhcp-leases
+    dest: /usr/local/sbin/dhcp-leases
+    owner: root
+    group: root
+    mode: "0755"
 

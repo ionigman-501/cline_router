@@ -72,6 +72,37 @@ ansible-playbook site.yml --check --diff
 ansible routers -m command -a "ip -br addr"
 ```
 
+## DHCP lease management (on the router)
+
+The `dhcp_dns` role deploys `/usr/local/sbin/dhcp-leases`, a small Python 3
+tool for day-to-day lease administration (run as root on the router):
+
+```bash
+dhcp-leases --list                     # all active leases
+dhcp-leases --list 192.168.1.0/24      # filter by subnet (CIDR)
+dhcp-leases --list printer             # ...or by IP / MAC / hostname substring
+dhcp-leases --list --all               # include free/expired bindings
+
+dhcp-leases --expire 192.168.1.105     # expire a lease by IP
+dhcp-leases --expire aa:bb:cc:dd:ee:ff # ...or by MAC (backs up the lease file,
+                                       #    restarts dhcpd)
+
+dhcp-leases --reserve 192.168.1.50 aa:bb:cc:dd:ee:ff printer
+dhcp-leases --show-reservations
+dhcp-leases --unreserve printer
+```
+
+Notes:
+
+- Reservations are written to `/etc/dhcp/dhcpd.reservations`, which is
+  `include`d from the Ansible-managed `dhcpd.conf` — so they survive
+  `ansible-playbook` runs. For permanent, declarative hosts prefer
+  `dhcp_static_hosts` in `group_vars/routers.yml`.
+- Every change validates the config with `dhcpd -t` and restarts
+  `isc-dhcp-server`, then checks it came back up. Use `--dry-run` to preview
+  and `--no-restart` to defer the restart.
+- Expired lease files are backed up as `dhcpd.leases.bak-<timestamp>`.
+
 ## WireGuard client onboarding
 
 1. On your client: `wg genkey | tee client.key | wg pubkey > client.pub`

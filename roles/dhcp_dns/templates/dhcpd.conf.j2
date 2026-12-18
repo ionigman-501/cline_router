@@ -23,3 +23,7 @@ subnet {{ lan_network }} netmask {{ lan_netmask }} {
     }
 {% endfor %}
 }
+
+# Runtime host reservations, managed by /usr/local/sbin/dhcp-leases.
+# This file is never rewritten by Ansible (only created if missing).
+include "/etc/dhcp/dhcpd.reservations";

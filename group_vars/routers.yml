@@ -90,5 +90,6 @@ apt_packages_common:
   - mtr-tiny
   - dnsutils
   - git
+  - python3
   - unattended-upgrades
   - apt-listchanges

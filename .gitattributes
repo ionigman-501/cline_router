@@ -1,0 +1,2 @@
+# Deployed shell/python scripts must keep Unix line endings
+roles/**/files/* text eol=lf
