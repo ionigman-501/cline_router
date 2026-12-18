@@ -1,0 +1,8 @@
+{
+  "comment": "Ansible-managed static DHCP hosts rendered from dhcp_static_hosts in group_vars/routers.yml. Do not edit by hand.",
+  "hosts": [
+{% for host in dhcp_static_hosts %}
+    { "name": "{{ host.name }}", "mac": "{{ host.mac }}", "ip": "{{ host.ip }}" }{{ "," if not loop.last }}
+{% endfor %}
+  ]
+}

@@ -11,7 +11,7 @@ running **Debian 13 (Trixie)**.
 | `common` | Base packages, sysctls (IP forwarding, BBR, syncookies), unattended-upgrades, hardened `sshd_config` |
 | `network` | `/etc/network/interfaces` — WAN (DHCP or static) + LAN on the X550 ports |
 | `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH, drop logging |
-| `dhcp_dns` | `bind9` + `isc-dhcp-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
+| `dhcp_dns` | `bind9` + `kea-dhcp4-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
 | `wireguard` | Remote-access VPN on `wg0`, with auto-generated or supplied keys, and NAT for VPN clients |
 
 ## Layout
@@ -75,17 +75,18 @@ ansible routers -m command -a "ip -br addr"
 ## DHCP lease management (on the router)
 
 The `dhcp_dns` role deploys `/usr/local/sbin/dhcp-leases`, a small Python 3
-tool for day-to-day lease administration (run as root on the router):
+tool for day-to-day lease administration (run as root on the router). The
+router now uses **Kea DHCPv4** (`kea-dhcp4-server`) instead of ISC dhcpd:
 
 ```bash
 dhcp-leases --list                     # all active leases
 dhcp-leases --list 192.168.1.0/24      # filter by subnet (CIDR)
 dhcp-leases --list printer             # ...or by IP / MAC / hostname substring
-dhcp-leases --list --all               # include free/expired bindings
+dhcp-leases --list --all               # include declined/released/expired leases
 
 dhcp-leases --expire 192.168.1.105     # expire a lease by IP
-dhcp-leases --expire aa:bb:cc:dd:ee:ff # ...or by MAC (backs up the lease file,
-                                       #    restarts dhcpd)
+dhcp-leases --expire aa:bb:cc:dd:ee:ff # ...or by MAC (backs up the lease CSV,
+                                       #    restarts kea-dhcp4-server)
 
 dhcp-leases --reserve 192.168.1.50 aa:bb:cc:dd:ee:ff printer
 dhcp-leases --show-reservations
@@ -94,14 +95,17 @@ dhcp-leases --unreserve printer
 
 Notes:
 
-- Reservations are written to `/etc/dhcp/dhcpd.reservations`, which is
-  `include`d from the Ansible-managed `dhcpd.conf` — so they survive
+- Reservations are written to `/etc/kea/kea-reservations.json` and merged
+  into `/etc/kea/kea-dhcp4.conf` on every change — they survive
   `ansible-playbook` runs. For permanent, declarative hosts prefer
   `dhcp_static_hosts` in `group_vars/routers.yml`.
-- Every change validates the config with `dhcpd -t` and restarts
-  `isc-dhcp-server`, then checks it came back up. Use `--dry-run` to preview
-  and `--no-restart` to defer the restart.
-- Expired lease files are backed up as `dhcpd.leases.bak-<timestamp>`.
+- Every change validates the config with `kea-dhcp4 -t` and restarts
+  `kea-dhcp4-server`, then checks it came back up. Use `--dry-run` to
+  preview and `--no-restart` to defer the restart.
+- Lease files are backed up as `kea-leases4.csv.bak-<timestamp>`.
+- On first run after migration, `dhcp-leases` auto-imports any host
+  reservations from the old ISC `dhcpd.conf` / `dhcpd.reservations` and
+  seeds active leases from `/var/lib/dhcp/dhcpd.leases`.
 
 ## Emergency WAN kill switch (`protective_shell`)
 

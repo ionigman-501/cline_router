@@ -1,29 +1,41 @@
 #!/usr/bin/env python3
-"""dhcp-leases - manage ISC DHCP (isc-dhcp-server) leases and reservations.
+"""dhcp-leases - manage Kea DHCPv4 (kea-dhcp4-server) leases and reservations.
 
-Designed for the Ansible-managed Debian router in this repo. Must run as root.
+Designed for the Ansible-managed Debian router in this repo. Must run as
+root for mutating operations.
+
+Migrated from isc-dhcp-server to Kea:
+  * Leases live in the memfile CSV (/var/lib/kea/kea-leases4.csv).
+  * Reservations live in /etc/kea/kea-reservations.json and are merged
+    into /etc/kea/kea-dhcp4.conf on every change (and on every Ansible
+    run, so playbook runs never clobber them).
+  * Config is validated with 'kea-dhcp4 -t' before restarting the service.
+  * On first run, old ISC host reservations (/etc/dhcp/dhcpd.conf and
+    /etc/dhcp/dhcpd.reservations) are auto-migrated, and old ISC leases
+    are seeded from /var/lib/dhcp/dhcpd.leases if the Kea lease file does
+    not exist yet.
 
 Usage:
-  dhcp-leases --list [FILTER]                  list leases (filter: subnet, IP, MAC or hostname)
+  dhcp-leases --list [FILTER]                  list leases (filter: subnet, IP, MAC or hostname substring)
   dhcp-leases --expire TARGET                  expire a lease by IP or MAC
   dhcp-leases --reserve IP MAC [NAME]          reserve a fixed IP for a MAC address
   dhcp-leases --unreserve TARGET               remove a reservation by IP, MAC or name
   dhcp-leases --show-reservations              list configured reservations
 
-Reservations are written to /etc/dhcp/dhcpd.reservations (included from the
-Ansible-managed /etc/dhcp/dhcpd.conf) so that Ansible runs never clobber them.
-
 Options:
-  --all            include free/expired/released leases in --list
-  --dry-run        show what would change without touching files or dhcpd
-  --no-restart     skip the isc-dhcp-server restart after a change
-  --leases-file    override lease file (default: /var/lib/dhcp/dhcpd.leases)
-  --config         override dhcpd.conf (default: /etc/dhcp/dhcpd.conf)
+  --all            include declined/released/expired leases in --list
+  --dry-run        show what would change without touching anything
+  --no-restart     skip the kea-dhcp4-server restart after a change
+  --leases-file    override lease CSV (default: /var/lib/kea/kea-leases4.csv)
+  --config         override kea-dhcp4.conf (default: /etc/kea/kea-dhcp4.conf)
   --reservations-file
-                   override reservations include (default: /etc/dhcp/dhcpd.reservations)
+                   override reservations JSON (default: /etc/kea/kea-reservations.json)
 """
 
 import argparse
+import csv
+import io
+import json
 import os
 import re
 import shutil
@@ -33,14 +45,35 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-LEASES_FILE = "/var/lib/dhcp/dhcpd.leases"
-DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
-RESERVATIONS_FILE = "/etc/dhcp/dhcpd.reservations"
-SERVICE = "isc-dhcp-server"
+LEASES_FILE = "/var/lib/kea/kea-leases4.csv"
+CONFIG_FILE = "/etc/kea/kea-dhcp4.conf"
+RESERVATIONS_FILE = "/etc/kea/kea-reservations.json"
+STATIC_HOSTS_FILE = "/etc/kea/kea-static-hosts.json"
+SERVICE = "kea-dhcp4-server"
 
-RESERVATIONS_HEADER = (
-    "# Host reservations managed by dhcp-leases (/usr/local/sbin/dhcp-leases).\n"
-    "# Included from /etc/dhcp/dhcpd.conf - do not edit while dhcpd is running.\n"
+# Legacy ISC DHCP locations (used for the one-time migration only)
+LEGACY_DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
+LEGACY_RESERVATIONS = "/etc/dhcp/dhcpd.reservations"
+LEGACY_LEASES = "/var/lib/dhcp/dhcpd.leases"
+
+# Kea memfile lease states (bitmask in the CSV 'state' column)
+STATE_NAMES = {
+    0: "active",
+    1: "declined",
+    2: "expired-reclaimed",
+    4: "released",
+}
+
+CSV_FIELDS = [
+    "address", "hwaddr", "client_id", "valid_lifetime", "expire",
+    "subnet_id", "fqdn_fwd", "fqdn_rev", "hostname", "state",
+    "user_context",
+]
+
+RESERVATIONS_COMMENT = (
+    "Runtime host reservations managed by dhcp-leases "
+    "(/usr/local/sbin/dhcp-leases). Merged into /etc/kea/kea-dhcp4.conf "
+    "at every Ansible run. Do not edit by hand."
 )
 
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", re.IGNORECASE)
@@ -56,6 +89,8 @@ def die(msg, code=1):
 
 def norm_mac(mac):
     """Normalize a MAC to lowercase colon-separated form, or None if invalid."""
+    if not mac:
+        return None
     mac = mac.strip().lower().replace("-", ":")
     if mac.count(":") == 5 and MAC_RE.match(mac):
         return mac
@@ -85,7 +120,7 @@ def atomic_write(path, content, mode=0o644):
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".dhcp-leases.")
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", newline="") as fh:
             fh.write(content)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
@@ -103,7 +138,7 @@ def backup_file(path):
     return backup
 
 
-def restart_dhcpd():
+def restart_service():
     print(f"Restarting {SERVICE} ...")
     run(["systemctl", "restart", SERVICE])
     time.sleep(0.5)
@@ -115,93 +150,61 @@ def restart_dhcpd():
         )
     print(f"{SERVICE} is active.")
 
-
-# ------------------------------------------------------------ lease parsing
-
-
-def parse_lease_time(_weekday, datestr, timestr):
-    """Parse '4 2026/12/18 10:00:00' (UTC, weekday ignored) -> aware datetime."""
-    try:
-        dt = datetime.strptime(f"{datestr} {timestr}", "%Y/%m/%d %H:%M:%S")
-    except ValueError:
-        return None
-    return dt.replace(tzinfo=timezone.utc)
+# ------------------------------------------------------------- lease parsing
 
 
-def parse_leases(path):
-    """Parse dhcpd.leases and return the latest binding per IP, in order.
+def state_name(state_bits):
+    return STATE_NAMES.get(state_bits, f"state-{state_bits}")
 
-    The lease file is append-only: later blocks for the same IP supersede
-    earlier ones. Never-ending leases ('ends never;') are supported.
-    """
+
+def parse_kea_leases(path):
+    """Parse the Kea memfile CSV -> {ip: lease dict} (later rows win)."""
     leases = {}
-    order = []
-    current = None
-
+    if not os.path.exists(path):
+        return leases
     try:
-        with open(path) as fh:
-            lines = fh.readlines()
-    except FileNotFoundError:
-        return {}
+        with open(path, newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                if not row or not row.get("address"):
+                    continue
+                try:
+                    expire = int(row.get("expire") or 0)
+                    state = int(row.get("state") or 0)
+                except ValueError:
+                    continue
+                leases[row["address"]] = {
+                    "ip": row["address"],
+                    "mac": norm_mac(row.get("hwaddr") or "")
+                    or (row.get("hwaddr") or ""),
+                    "hostname": row.get("hostname") or "",
+                    "expire": expire,
+                    "expire_dt": datetime.fromtimestamp(expire, timezone.utc)
+                    if expire else None,
+                    "cltt": None,
+                    "state": state,
+                    "state_name": state_name(state),
+                    "raw": row,
+                }
     except PermissionError:
         die(f"cannot read {path} (run as root?)")
-
-    for raw in lines:
-        line = raw.strip().rstrip(";")
-        m = re.match(r"^lease\s+(\S+)\s*\{", raw.strip())
-        if m:
-            current = {"ip": m.group(1), "raw_lines": [raw], "state": "?"}
-            leases[current["ip"]] = current
-            order.append(current["ip"])
-            continue
-        if current is None:
-            continue
-        current["raw_lines"].append(raw)
-        if line == "}":
-            current = None
-            continue
-        m = re.match(r"^binding state\s+(\S+)$", line)
-        if m:
-            current["state"] = m.group(1)
-        m = re.match(r"^(starts|ends|cltt)\s+(?:(\d)\s+)?(\S+)(?:\s+(\S+))?$", line)
-        if m:
-            key, weekday, datestr, timestr = m.groups()
-            if datestr == "never":
-                current[key] = None
-                current["ends_never"] = key == "ends"
-            else:
-                current[key] = parse_lease_time(weekday, datestr, timestr)
-        m = re.match(r"^hardware ethernet\s+([0-9a-fA-F:]+)$", line)
-        if m:
-            current["mac"] = norm_mac(m.group(1)) or m.group(1).lower()
-        m = re.match(r'^client-hostname\s+"?([^"]*)"?$', line)
-        if m and m.group(1):
-            current["hostname"] = m.group(1)
-        m = re.match(r'^uid\s+"?([^"]*)"?$', line)
-        if m:
-            current["uid"] = m.group(1)
-
-    return {ip: leases[ip] for ip in order if ip in leases}
+    except OSError as exc:
+        die(f"cannot read {path}: {exc}")
+    # Drop entries whose lease has already expired (state 0 but expire < now)
+    now = int(time.time())
+    for lease in leases.values():
+        if lease["state"] == 0 and lease["expire"] and lease["expire"] < now:
+            lease["state_name"] = "expired"
+    return leases
 
 
-# ------------------------------------------------------------------ listing
-
-
-def fmt_dt(dt):
-    if dt is None:
+def fmt_remaining(expire):
+    if not expire:
         return "-"
-    return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def fmt_remaining(dt, ends_never):
-    if ends_never:
-        return "never"
-    if dt is None:
-        return "-"
-    secs = (dt - datetime.now(timezone.utc)).total_seconds()
+    secs = expire - int(time.time())
     if secs <= 0:
         return "EXPIRED"
-    days, rem = divmod(int(secs), 86400)
+    days, rem = divmod(secs, 86400)
     hours, rem = divmod(rem, 3600)
     minutes = rem // 60
     if days:
@@ -209,6 +212,16 @@ def fmt_remaining(dt, ends_never):
     if hours:
         return f"{hours}h{minutes:02d}m"
     return f"{minutes}m"
+
+
+def fmt_ts(unix):
+    if not unix:
+        return "-"
+    return (
+        datetime.fromtimestamp(unix, timezone.utc)
+        .astimezone()
+        .strftime("%Y-%m-%d %H:%M:%S")
+    )
 
 
 def lease_matches(lease, pattern, network=None):
@@ -223,22 +236,31 @@ def lease_matches(lease, pattern, network=None):
     p = pattern.strip().lower()
     if not p:
         return True
-    fields = [
-        lease["ip"],
-        lease.get("mac", ""),
-        lease.get("hostname", ""),
-    ]
-    # substring match on any field (covers partial IPs, MACs, hostnames)
+    fields = [lease["ip"], lease.get("mac", ""), lease.get("hostname", "")]
     if any(p in f.lower() for f in fields):
         return True
     mac = norm_mac(p)
     return mac is not None and lease.get("mac") == mac
 
 
+def print_table(headers, rows):
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+    line = "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
+    print(line.rstrip())
+    print("-" * len(line.rstrip()))
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip()
+        )
+
+
 def cmd_list(args):
     import ipaddress
 
-    leases = parse_leases(args.leases_file)
+    leases = parse_kea_leases(args.leases_file)
     pattern = (args.list or "").strip()
     network = None
     if pattern:
@@ -249,43 +271,32 @@ def cmd_list(args):
 
     rows = []
     for lease in leases.values():
-        state = lease.get("state", "?")
-        if state != "active" and not args.all:
+        if lease["state"] != 0 and not args.all:
             continue
         if pattern and not lease_matches(lease, pattern, network):
             continue
         rows.append(
             [
                 lease["ip"],
-                lease.get("mac", "-"),
-                lease.get("hostname", "-"),
-                fmt_dt(lease.get("starts")),
-                fmt_dt(lease.get("ends")) if not lease.get("ends_never") else "never",
-                fmt_remaining(lease.get("ends"), lease.get("ends_never", False)),
-                state,
+                lease.get("mac") or "-",
+                lease.get("hostname") or "-",
+                fmt_ts(lease["expire"] - int(lease["raw"].get("valid_lifetime") or 0))
+                if lease["expire"] else "-",
+                fmt_ts(lease["expire"]),
+                fmt_remaining(lease["expire"]),
+                lease["state_name"],
             ]
         )
-
-    headers = ["IP ADDRESS", "MAC ADDRESS", "HOSTNAME", "STARTS", "ENDS", "LEFT", "STATE"]
-    # sort by IP numerically when possible
     try:
         rows.sort(key=lambda r: tuple(int(o) for o in r[0].split(".")))
     except ValueError:
         pass
 
-    widths = [len(h) for h in headers]
-    for row in rows:
-        for i, cell in enumerate(row):
-            widths[i] = max(widths[i], len(cell))
-    line = "  ".join(h.ljust(widths[i]) for i, h in enumerate(headers))
-    print(line.rstrip())
-    print("-" * len(line.rstrip()))
-    for row in rows:
-        print("  ".join(cell.ljust(widths[i]) for i, cell in enumerate(row)).rstrip())
+    headers = ["IP ADDRESS", "MAC ADDRESS", "HOSTNAME", "STARTS", "ENDS", "LEFT", "STATE"]
+    print_table(headers, rows)
     if not rows:
         where = f" matching '{pattern}'" if pattern else ""
         print(f"(no leases{where})")
-
 
 # ------------------------------------------------------------------- expire
 
@@ -307,144 +318,160 @@ def cmd_expire(args):
     if not (is_ip(target) or norm_mac(target)):
         die(f"'{target}' is neither a valid IPv4 address nor a MAC address")
 
-    leases = parse_leases(args.leases_file)
+    leases = parse_kea_leases(args.leases_file)
     matches = find_target_leases(leases, target)
     if not matches:
         die(f"no lease found for '{target}'")
 
-    active = [m for m in matches if m.get("state") == "active"]
+    active = [m for m in matches if m["state"] == 0]
     for lease in matches:
-        state = lease.get("state", "?")
         print(
-            f"Expiring: {lease['ip']}  mac={lease.get('mac', '-')}  "
-            f"host={lease.get('hostname', '-')}  state={state}"
+            f"Expiring: {lease['ip']}  mac={lease.get('mac') or '-'}  "
+            f"host={lease.get('hostname') or '-'}  state={lease['state_name']}"
         )
-        if state != "active":
-            print(f"  note: lease for {lease['ip']} is already '{state}'")
+        if lease["state"] != 0:
+            print(f"  note: lease for {lease['ip']} is already '{lease['state_name']}'")
     if not active:
         print("Nothing to do.")
         return
 
     expire_ips = {m["ip"] for m in matches}
 
-    # Rebuild the lease file without the target's blocks
-    new_lines = []
-    skipping = False
-    with open(args.leases_file) as fh:
-        for raw in fh:
-            m = re.match(r"^lease\s+(\S+)\s*\{", raw.strip())
-            if m:
-                skipping = m.group(1) in expire_ips
-            if not skipping:
-                new_lines.append(raw)
-            elif raw.strip() == "}":
-                skipping = False
+    # Rewrite the CSV without the target's rows (keep the header)
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=CSV_FIELDS, extrasaction="ignore")
+    writer.writeheader()
+    removed = 0
+    with open(args.leases_file, newline="") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("address") in expire_ips:
+                removed += 1
+                continue
+            writer.writerow(row)
 
     if args.dry_run:
-        print("[dry-run] would remove the lease block(s) listed above and restart dhcpd")
+        print(
+            f"[dry-run] would remove {removed} lease row(s) and restart {SERVICE}"
+        )
         return
 
     backup = backup_file(args.leases_file)
     print(f"Backup of lease file: {backup}")
-    atomic_write(args.leases_file, "".join(new_lines), mode=0o644)
-    print(f"Removed {len(expire_ips)} lease(s) from {args.leases_file}")
+    atomic_write(args.leases_file, out.getvalue(), mode=0o644)
+    print(f"Removed {removed} lease row(s) from {args.leases_file}")
 
     if args.no_restart:
         print(f"NOTE: --no-restart given; changes take effect on next {SERVICE} restart")
     else:
-        restart_dhcpd()
+        restart_service()
     print("Done. The client will be offered a new address on its next renewal.")
 
-
-# ---------------------------------------------------- dhcpd.conf inspection
-
-
-def extract_brace_block(text, open_pos):
-    """Given index of '{', return the text up to the matching '}'."""
-    depth = 0
-    for i in range(open_pos, len(text)):
-        if text[i] == "{":
-            depth += 1
-        elif text[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return text[open_pos + 1:i]
-    return text[open_pos + 1:]
+# ------------------------------------------------------- Kea config handling
 
 
-def parse_dhcpd_subnets(path):
-    """Return [(network_obj, pool_start, pool_end), ...] from dhcpd.conf."""
-    import ipaddress
-
-    subnets = []
+def read_config(path):
+    """Read kea-dhcp4.conf (Kea accepts // comments) and return the JSON dict."""
     try:
         with open(path) as fh:
-            conf = fh.read()
-    except OSError:
-        return subnets
-    for m in re.finditer(r"subnet\s+(\d[\d.]+)\s+netmask\s+(\d[\d.]+)\s*\{", conf):
-        net_ip, netmask = m.group(1), m.group(2)
-        body = extract_brace_block(conf, m.end() - 1)
-        try:
-            net = ipaddress.ip_network(f"{net_ip}/{netmask}", strict=False)
-        except ValueError:
-            continue
-        rng = re.search(r"range\s+(\d[\d.]+)\s+(\d[\d.]+)\s*;", body)
-        pool = (rng.group(1), rng.group(2)) if rng else None
-        subnets.append((net, pool))
-    return subnets
+            return json.load(fh)
+    except FileNotFoundError:
+        die(f"{path} not found - has the Ansible dhcp_dns role been applied?")
+    except PermissionError:
+        die(f"cannot read {path} (run as root?)")
+    except json.JSONDecodeError as exc:
+        die(f"{path} is not valid JSON: {exc}")
 
+
+def config_subnet4(config):
+    subnets = config.get("Dhcp4", {}).get("subnet4") or []
+    if not subnets:
+        die("no subnet4 configured in the Kea config")
+    return subnets[0]
+
+
+def validate_kea_config(path):
+    """Run kea-dhcp4 -t; die on failure."""
+    run(["kea-dhcp4", "-t", path])
+    print("Config validation OK (kea-dhcp4 -t).")
+
+
+def render_config(config):
+    """Render config JSON with // comments preserved as a leading block."""
+    header = (
+        "// Managed by Ansible - do not edit by hand\n"
+        "// /etc/kea/kea-dhcp4.conf\n"
+        "// Runtime reservations are merged from "
+        "/etc/kea/kea-reservations.json by dhcp-leases.\n"
+    )
+    return header + json.dumps(config, indent=2) + "\n"
+
+
+def finish_change(args, message):
+    validate_kea_config(args.config)
+    if args.no_restart:
+        print(f"NOTE: --no-restart given; changes take effect on next {SERVICE} restart")
+    else:
+        restart_service()
+    print(f"Done. {message}.")
 
 # -------------------------------------------------------------- reservations
 
 
-def parse_reservations(path):
-    """Parse host blocks from the reservations include file."""
-    hosts = []
+def load_reservations(path):
+    """Load the runtime reservations JSON file -> list of {name, mac, ip}."""
     try:
         with open(path) as fh:
-            text = fh.read()
+            data = json.load(fh)
     except FileNotFoundError:
-        return hosts
-    for m in re.finditer(r"(?<![\w-])host\s+([\w.-]+)\s*\{", text):
-        body = extract_brace_block(text, m.end() - 1)
-        mac_m = re.search(r"hardware\s+ethernet\s+([\da-fA-F:]+)\s*;", body)
-        ip_m = re.search(r"fixed-address\s+([\d.]+)\s*;", body)
-        hosts.append(
-            {
-                "name": m.group(1),
-                "mac": norm_mac(mac_m.group(1)) if mac_m else None,
-                "ip": ip_m.group(1) if ip_m else None,
-            }
+        data = {}
+    except json.JSONDecodeError as exc:
+        die(f"{path} is not valid JSON: {exc}")
+    hosts = []
+    for res in data.get("reservations", []):
+        mac = norm_mac(res.get("hw-address", ""))
+        ip = res.get("ip-address")
+        name = res.get("hostname") or (
+            "reserved-" + mac.replace(":", "") if mac else "reserved"
         )
+        if mac and ip:
+            hosts.append({"name": name, "mac": mac, "ip": ip})
     return hosts
 
 
-def host_block(name, mac, ip):
-    return (
-        f"host {name} {{\n"
-        f"    hardware ethernet {mac};\n"
-        f"    fixed-address {ip};\n"
-        f"}}\n"
-    )
+def save_reservations(path, hosts):
+    data = {"comment": RESERVATIONS_COMMENT, "reservations": hosts}
+    atomic_write(path, json.dumps(data, indent=2) + "\n", mode=0o644)
+    print(f"Wrote {path} ({len(hosts)} reservation(s))")
 
 
-def write_reservations(path, hosts, dry_run=False):
-    content = RESERVATIONS_HEADER + "\n"
-    for h in hosts:
-        content += f"# {h['name']}\n" + host_block(h["name"], h["mac"], h["ip"]) + "\n"
-    if dry_run:
-        print(f"[dry-run] would write {path}:\n")
-        print(content)
-        return
-    atomic_write(path, content.rstrip("\n") + "\n", mode=0o644)
-    print(f"Wrote {path}")
+def sync_config_reservations(args, hosts):
+    """Patch kea-dhcp4.conf subnet4[0].reservations.
 
-
-def validate_dhcpd_config():
-    """Run dhcpd -t; die on failure."""
-    run(["dhcpd", "-t", "-cf", DHCPD_CONF])
-    print("Config validation OK (dhcpd -t).")
+    The final list is deterministic: Ansible-managed static hosts (from
+    the /etc/kea/kea-static-hosts.json sidecar, rendered from
+    dhcp_static_hosts) plus the runtime hosts (kea-reservations.json).
+    """
+    config = read_config(args.config)
+    subnet = config_subnet4(config)
+    reservations = []
+    seen_ips, seen_macs = set(), set()
+    for h in static_hosts() + hosts:
+        if not h.get("mac") or not h.get("ip"):
+            continue
+        if h["ip"] in seen_ips or h["mac"] in seen_macs:
+            continue
+        seen_ips.add(h["ip"])
+        seen_macs.add(h["mac"])
+        reservations.append(
+            {
+                "hw-address": h["mac"],
+                "ip-address": h["ip"],
+                "hostname": h["name"],
+            }
+        )
+    subnet["reservations"] = reservations
+    atomic_write(args.config, render_config(config), mode=0o640)
+    print(f"Updated {args.config}")
 
 
 def sanitize_name(name):
@@ -453,38 +480,150 @@ def sanitize_name(name):
     return name
 
 
-def parse_hosts_from_conf(path):
-    """Parse host blocks declared directly in dhcpd.conf (Ansible-managed)."""
+def parse_isc_hosts(path):
+    """Parse legacy ISC host blocks (for the one-time migration)."""
+    hosts = []
     try:
         with open(path) as fh:
             text = fh.read()
     except OSError:
-        return []
-    hosts = []
+        return hosts
     for m in re.finditer(r"(?<![\w-])host\s+([\w.-]+)\s*\{", text):
-        body = extract_brace_block(text, m.end() - 1)
+        depth = 0
+        body = None
+        for i in range(m.end() - 1, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    body = text[m.end():i]
+                    break
+        if body is None:
+            continue
         mac_m = re.search(r"hardware\s+ethernet\s+([\da-fA-F:]+)\s*;", body)
         ip_m = re.search(r"fixed-address\s+([\d.]+)\s*;", body)
-        hosts.append(
-            {
-                "name": m.group(1),
-                "mac": norm_mac(mac_m.group(1)) if mac_m else None,
-                "ip": ip_m.group(1) if ip_m else None,
-            }
-        )
+        mac = norm_mac(mac_m.group(1)) if mac_m else None
+        if mac and ip_m:
+            hosts.append({"name": m.group(1), "mac": mac, "ip": ip_m.group(1)})
     return hosts
 
 
-def finish_change(args, message):
-    validate_dhcpd_config()
-    if args.no_restart:
-        print(f"NOTE: --no-restart given; changes take effect on next {SERVICE} restart")
-    else:
-        restart_dhcpd()
-    print(f"Done. {message}.")
+def migrate_legacy_hosts(args, runtime_hosts):
+    """One-time import of legacy ISC reservations into Kea. Returns hosts."""
+    known_ips = {h["ip"] for h in runtime_hosts}
+    known_macs = {h["mac"] for h in runtime_hosts}
+    imported = 0
+    for path in (LEGACY_RESERVATIONS, LEGACY_DHCPD_CONF):
+        for host in parse_isc_hosts(path):
+            if host["ip"] in known_ips or host["mac"] in known_macs:
+                continue
+            runtime_hosts.append(host)
+            known_ips.add(host["ip"])
+            known_macs.add(host["mac"])
+            imported += 1
+            print(
+                f"Migrated legacy reservation: {host['name']} "
+                f"{host['mac']} -> {host['ip']}"
+            )
+    if imported:
+        print(f"Imported {imported} legacy ISC reservation(s).")
+    return runtime_hosts
+
+# -------------------------------------------------------- legacy lease seeding
+
+
+def migrate_legacy_leases(args):
+    """Seed the Kea lease CSV from dhcpd.leases (active leases only)."""
+    if os.path.exists(args.leases_file):
+        return
+    if not os.path.exists(LEGACY_LEASES):
+        return
+    print(f"Seeding Kea lease file from legacy {LEGACY_LEASES} ...")
+    now = int(time.time())
+    latest = {}
+    current = None
+    with open(LEGACY_LEASES) as fh:
+        for raw in fh:
+            line = raw.strip().rstrip(";")
+            m = re.match(r"^lease\s+(\S+)\s*\{", line)
+            if m:
+                current = {"ip": m.group(1), "state": "?"}
+                continue
+            if current is None:
+                continue
+            if line == "}":
+                if current.get("state") == "active":
+                    latest[current["ip"]] = current
+                current = None
+                continue
+            m = re.match(r"^binding state\s+(\S+)$", line)
+            if m:
+                current["state"] = m.group(1)
+            m = re.match(r"^hardware ethernet\s+([\da-fA-F:]+)$", line)
+            if m:
+                current["mac"] = norm_mac(m.group(1))
+            m = re.match(r'^client-hostname\s+"?([^"]*)"?$', line)
+            if m and m.group(1):
+                current["hostname"] = m.group(1)
+            m = re.match(r"^ends\s+(?:\d\s+)?(\S+)\s+(\S+)$", line)
+            if m and m.group(1) != "never":
+                try:
+                    dt = datetime.strptime(
+                        f"{m.group(1)} {m.group(2)}", "%Y/%m/%d %H:%M:%S"
+                    ).replace(tzinfo=timezone.utc)
+                    current["ends"] = int(dt.timestamp())
+                except ValueError:
+                    pass
+
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=CSV_FIELDS, extrasaction="ignore")
+    writer.writeheader()
+    seeded = 0
+    for lease in latest.values():
+        if not lease.get("mac") or not lease.get("ends"):
+            continue
+        if lease["ends"] <= now:
+            continue
+        writer.writerow(
+            {
+                "address": lease["ip"],
+                "hwaddr": lease["mac"],
+                "client_id": "",
+                "valid_lifetime": str(lease["ends"] - now),
+                "expire": str(lease["ends"]),
+                "subnet_id": "1",
+                "fqdn_fwd": "0",
+                "fqdn_rev": "0",
+                "hostname": lease.get("hostname", ""),
+                "state": "0",
+                "user_context": "",
+            }
+        )
+        seeded += 1
+    os.makedirs(os.path.dirname(args.leases_file), exist_ok=True)
+    atomic_write(args.leases_file, out.getvalue(), mode=0o644)
+    print(f"Seeded {seeded} active legacy lease(s) into {args.leases_file}.")
+
+
+def static_hosts():
+    """Ansible-managed static hosts (dhcp_static_hosts), pure JSON sidecar."""
+    try:
+        with open(STATIC_HOSTS_FILE) as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [
+        {"name": h.get("name", ""), "mac": norm_mac(h.get("mac", "")), "ip": h.get("ip")}
+        for h in data
+        if h.get("ip")
+    ]
+
+# ------------------------------------------------------------------ commands
 
 
 def cmd_reserve(args):
+    """Add a fixed-IP reservation for a MAC address."""
     import ipaddress
 
     ip = args.reserve[0].strip()
@@ -497,31 +636,13 @@ def cmd_reserve(args):
         ip_obj = ipaddress.ip_address(ip)
     except ValueError:
         die(f"'{ip}' is not a valid IPv4 address")
-    if len(args.reserve) > 2:
-        name = sanitize_name(args.reserve[2])
-    else:
-        name = "reserved-" + mac.replace(":", "")
+    name = sanitize_name(args.reserve[2]) if len(args.reserve) > 2 \
+        else "reserved-" + mac.replace(":", "")
 
-    # Sanity-check the address against the subnets in dhcpd.conf
-    subnets = parse_dhcpd_subnets(args.config)
-    in_subnet = False
-    for net, pool in subnets:
-        if ip_obj in net:
-            in_subnet = True
-            if pool:
-                lo = ipaddress.ip_address(pool[0])
-                hi = ipaddress.ip_address(pool[1])
-                if lo <= ip_obj <= hi:
-                    print(
-                        f"WARNING: {ip} is inside the dynamic pool "
-                        f"({pool[0]}-{pool[1]}); consider shrinking the range "
-                        f"in group_vars/routers.yml"
-                    )
-            break
-    if subnets and not in_subnet:
-        die(f"{ip} is not inside any subnet declared in {args.config}")
+    # Seed any legacy leases first (one-time)
+    migrate_legacy_leases(args)
 
-    hosts = parse_reservations(args.reservations_file)
+    hosts = load_reservations(args.reservations_file)
     for h in hosts:
         if h["ip"] == ip and h["mac"] != mac:
             die(f"{ip} is already reserved for {h['mac']} ({h['name']})")
@@ -532,25 +653,28 @@ def cmd_reserve(args):
             )
         if h["name"] == name:
             die(f"a reservation named '{name}' already exists")
-    # Warn about collisions with Ansible-managed static hosts in dhcpd.conf
-    for h in parse_hosts_from_conf(args.config):
-        if h["ip"] == ip or (h["mac"] and h["mac"] == mac):
-            print(
-                f"WARNING: a matching host '{h['name']}' already exists in "
-                f"{args.config} (managed by Ansible via dhcp_static_hosts)"
-            )
 
     hosts.append({"name": name, "mac": mac, "ip": ip})
-    write_reservations(args.reservations_file, hosts, dry_run=args.dry_run)
+
     if args.dry_run:
+        print(f"[dry-run] would reserve {ip} for {mac} as '{name}'")
         return
-    finish_change(args, f"Reserved {ip} for {mac} as '{name}'")
+
+    save_reservations(args.reservations_file, hosts)
+    sync_config_reservations(args, hosts)
+
+    if args.no_restart:
+        print(f"NOTE: --no-restart given; changes take effect on next {SERVICE} restart")
+    else:
+        restart_service()
+    print(f"Done. Reserved {ip} for {mac} as '{name}'.")
 
 
 def cmd_unreserve(args):
+    """Remove a reservation by IP, MAC or name."""
     target = args.unreserve.strip()
     mac = norm_mac(target)
-    hosts = parse_reservations(args.reservations_file)
+    hosts = load_reservations(args.reservations_file)
     remaining = []
     removed = []
     for h in hosts:
@@ -562,36 +686,48 @@ def cmd_unreserve(args):
         die(f"no reservation found for '{target}' in {args.reservations_file}")
     for h in removed:
         print(f"Removing reservation: {h['name']}  {h['mac']} -> {h['ip']}")
+
     if args.dry_run:
         print(f"[dry-run] would rewrite {args.reservations_file} without the above")
         return
-    write_reservations(args.reservations_file, remaining)
-    finish_change(args, f"Removed {len(removed)} reservation(s)")
+
+    save_reservations(args.reservations_file, remaining)
+    sync_config_reservations(args, remaining)
+
+    if args.no_restart:
+        print(f"NOTE: --no-restart given; changes take effect on next {SERVICE} restart")
+    else:
+        restart_service()
+    print(f"Done. Removed {len(removed)} reservation(s).")
 
 
 def cmd_show_reservations(args):
-    dynamic = parse_reservations(args.reservations_file)
-    for h in parse_hosts_from_conf(args.config):
-        print(
-            f"{h['name']:<24} {h['mac'] or '-':<18} {h['ip'] or '-':<16} "
-            f"(ansible: dhcp_static_hosts)"
-        )
-    for h in dynamic:
-        print(
-            f"{h['name']:<24} {h['mac'] or '-':<18} {h['ip'] or '-':<16} "
-            f"({args.reservations_file})"
-        )
-    if not dynamic and not parse_hosts_from_conf(args.config):
+    """List configured reservations: Ansible static + runtime."""
+    static = static_hosts()
+    runtime = load_reservations(args.reservations_file)
+    static_ips = {h["ip"] for h in static}
+
+    rows = []
+    for h in static:
+        rows.append((h["name"], h["mac"] or "-", h["ip"], "ansible"))
+    for h in runtime:
+        source = "ansible" if h["ip"] in static_ips else "runtime"
+        rows.append((h["name"], h["mac"] or "-", h["ip"], source))
+
+    if rows:
+        print(f"{'NAME':<24} {'MAC':<18} {'IP':<16} SOURCE")
+        for name, mac, ip, src in rows:
+            print(f"{name:<24} {mac:<18} {ip:<16} {src}")
+    else:
         print("(no reservations configured)")
 
-
-# --------------------------------------------------------------------- main
+# ------------------------------------------------------------------- main
 
 
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="dhcp-leases",
-        description="Manage ISC DHCP leases and reservations.",
+        description="Manage Kea DHCPv4 leases and reservations.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "examples:\n"
@@ -620,22 +756,32 @@ def build_parser():
         help="reserve an IP for a MAC: --reserve IP MAC [NAME]",
     )
     group.add_argument(
-        "--unreserve", metavar="TARGET", help="remove a reservation by IP, MAC or name"
+        "--unreserve",
+        metavar="TARGET",
+        help="remove a reservation by IP, MAC or name",
     )
     group.add_argument(
-        "--show-reservations", action="store_true", help="list configured reservations"
+        "--show-reservations",
+        action="store_true",
+        help="list configured reservations",
     )
     parser.add_argument(
-        "--all", action="store_true", help="include non-active leases in --list"
+        "--all",
+        action="store_true",
+        help="include non-active leases in --list",
     )
     parser.add_argument(
-        "--dry-run", action="store_true", help="show what would change, modify nothing"
+        "--dry-run",
+        action="store_true",
+        help="show what would change, modify nothing",
     )
     parser.add_argument(
-        "--no-restart", action="store_true", help="do not restart isc-dhcp-server"
+        "--no-restart",
+        action="store_true",
+        help="do not restart kea-dhcp4-server",
     )
     parser.add_argument("--leases-file", default=LEASES_FILE)
-    parser.add_argument("--config", default=DHCPD_CONF)
+    parser.add_argument("--config", default=CONFIG_FILE)
     parser.add_argument("--reservations-file", default=RESERVATIONS_FILE)
     return parser
 
@@ -662,4 +808,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

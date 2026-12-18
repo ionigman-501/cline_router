@@ -1,0 +1,80 @@
+// Managed by Ansible — do not edit by hand
+// /etc/kea/kea-dhcp4.conf
+{
+  "Dhcp4": {
+    // Serve DHCP on the LAN interface only
+    "interfaces-config": {
+      "interfaces": [ "{{ lan_interface }}" ]
+    },
+
+    // Control socket for kea-shell / commands (unix, root only)
+    "control-socket": {
+      "socket-type": "unix",
+      "socket-name": "/run/kea/kea-dhcp4-ctrl.sock"
+    },
+
+    // Leases persist in the memfile CSV (read by /usr/local/sbin/dhcp-leases)
+    "lease-database": {
+      "type": "memfile",
+      "persist": true,
+      "name": "/var/lib/kea/kea-leases4.csv",
+      "lfc-interval": 3600
+    },
+
+    "valid-lifetime": {{ dhcp_default_lease_time }},
+    "max-valid-lifetime": {{ dhcp_max_lease_time }},
+
+    "subnet4": [
+      {
+        "id": 1,
+        "subnet": "{{ lan_network }}",
+        "interface": "{{ lan_interface }}",
+        "pools": [
+          { "pool": "{{ dhcp_range_start }} - {{ dhcp_range_end }}" }
+        ],
+        "option-data": [
+          { "name": "routers", "data": "{{ lan_ip }}" },
+          { "name": "domain-name-servers", "data": "{{ lan_ip }}" },
+          { "name": "domain-name", "data": "{{ dns_domain }}" },
+          { "name": "broadcast-address", "data": "{{ lan_broadcast }}" }
+        ],
+        // Merged from dhcp_static_hosts (group_vars) plus runtime
+        // reservations in /etc/kea/kea-reservations.json (managed by
+        // dhcp-leases; slurped at playbook time so runs never clobber it)
+        "reservations": [
+{% set merged = [] %}
+{% for host in dhcp_static_hosts %}
+{%   set _ = merged.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name, "managed-by": "ansible"}) %}
+{% endfor %}
+{% for host in kea_runtime_reservations | default([]) %}
+{%   set _ = merged.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name}) %}
+{% endfor %}
+{% for res in merged %}
+          {
+            "hw-address": "{{ res['hw-address'] }}",
+            "ip-address": "{{ res['ip-address'] }}",
+            "hostname": "{{ res['hostname'] }}"
+          }{{ "," if not loop.last }}
+{% endfor %}
+        ]
+      }
+    ],
+
+    "loggers": [
+      {
+        "name": "kea-dhcp4",
+        "output_options": [
+          { "output": "/var/log/kea/kea-dhcp4.log", "maxsize": 10485760, "maxver": 4 }
+        ],
+        "severity": "{{ kea_log_severity }}"
+      },
+      {
+        "name": "kea-dhcp4.leases",
+        "output_options": [
+          { "output": "/var/log/kea/kea-leases4.log", "maxsize": 10485760, "maxver": 4 }
+        ],
+        "severity": "INFO"
+      }
+    ]
+  }
+}

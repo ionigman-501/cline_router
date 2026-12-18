@@ -1,14 +1,24 @@
 ---
-- name: Install BIND9 and ISC DHCP server
+- name: Install BIND9 and Kea DHCPv4 server
   ansible.builtin.apt:
     name:
       - bind9
-      - isc-dhcp-server
+      - kea-dhcp4-server
     state: present
 
 - name: Remove dnsmasq if present
   ansible.builtin.apt:
     name: dnsmasq
+    state: absent
+
+# /etc/dhcp is intentionally kept on disk: dhcp-leases auto-migrates old
+# ISC host reservations (dhcpd.conf / dhcpd.reservations) into Kea on
+# first run. Remove it manually once the migration has been done.
+- name: Remove isc-dhcp-server (migrated to Kea)
+  ansible.builtin.apt:
+    name:
+      - isc-dhcp-server
+      - isc-dhcp-common
     state: absent
 
 - name: Disable systemd-resolved stub listener (port 53 conflict)
@@ -58,36 +68,57 @@
     validate: "named-checkzone -o ignore %s %s"
   notify: Reload bind9
 
-- name: Configure isc-dhcp-server to listen on the LAN interface
-  ansible.builtin.template:
-    src: isc-dhcp-server.default.j2
-    dest: /etc/default/isc-dhcp-server
+- name: Ensure Kea directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
     owner: root
     group: root
-    mode: "0644"
-  notify: Restart isc-dhcp-server
+    mode: "0755"
+  loop:
+    - /var/log/kea
+    - /var/lib/kea
 
-- name: Create DHCP reservations include file (managed at runtime by dhcp-leases)
+- name: Create Kea reservations file (managed at runtime by dhcp-leases)
   ansible.builtin.copy:
-    dest: /etc/dhcp/dhcpd.reservations
+    dest: /etc/kea/kea-reservations.json
     content: |
-      # Host reservations managed by /usr/local/sbin/dhcp-leases.
-      # Included from /etc/dhcp/dhcpd.conf. Ansible creates this file once
-      # and never overwrites it - use the dhcp-leases tool to edit it.
+      {
+        "comment": "Runtime host reservations managed by dhcp-leases (/usr/local/sbin/dhcp-leases). Merged into /etc/kea/kea-dhcp4.conf at every Ansible run. Do not edit by hand.",
+        "reservations": []
+      }
     owner: root
     group: root
     mode: "0644"
     force: false
 
-- name: Deploy dhcpd configuration
+- name: Read runtime reservations from the router (so this run preserves them)
+  ansible.builtin.slurp:
+    src: /etc/kea/kea-reservations.json
+  register: kea_reservations_raw
+
+- name: Parse runtime reservations
+  ansible.builtin.set_fact:
+    kea_runtime_reservations: >-
+      {{ (kea_reservations_raw.content | b64decode | from_json).get('reservations', []) }}
+
+- name: Deploy Kea static-hosts sidecar (dhcp_static_hosts -> JSON for dhcp-leases)
   ansible.builtin.template:
-    src: dhcpd.conf.j2
-    dest: /etc/dhcp/dhcpd.conf
+    src: kea-static-hosts.json.j2
+    dest: /etc/kea/kea-static-hosts.json
     owner: root
     group: root
     mode: "0644"
-    validate: "dhcpd -t -cf %s"
-  notify: Restart isc-dhcp-server
+
+- name: Deploy Kea DHCPv4 configuration
+  ansible.builtin.template:
+    src: kea-dhcp4.conf.j2
+    dest: /etc/kea/kea-dhcp4.conf
+    owner: root
+    group: root
+    mode: "0640"
+    validate: "kea-dhcp4 -t %s"
+  notify: Restart kea-dhcp4-server
 
 - name: Enable and start bind9
   ansible.builtin.service:
@@ -95,9 +126,9 @@
     state: started
     enabled: true
 
-- name: Enable and start isc-dhcp-server
+- name: Enable and start kea-dhcp4-server
   ansible.builtin.service:
-    name: isc-dhcp-server
+    name: kea-dhcp4-server
     state: started
     enabled: true
 
@@ -108,4 +139,3 @@
     owner: root
     group: root
     mode: "0755"
-

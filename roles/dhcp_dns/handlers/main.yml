@@ -9,9 +9,9 @@
     name: bind9
     state: reloaded
 
-- name: Restart isc-dhcp-server
+- name: Restart kea-dhcp4-server
   ansible.builtin.service:
-    name: isc-dhcp-server
+    name: kea-dhcp4-server
     state: restarted
 
 - name: Restart systemd-resolved

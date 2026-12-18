@@ -45,7 +45,7 @@ firewall_lan_tcp_allowed: []        # extra ports LAN hosts may hit on the route
 firewall_lan_udp_allowed: []
 firewall_trusted_lan_hosts: []      # LAN IPs allowed full access to the router
 
-# --- DHCP (isc-dhcp-server) + DNS (bind9) for the LAN ---
+# --- DHCP (Kea) + DNS (bind9) for the LAN ---
 dhcp_range_start: 192.168.1.100
 dhcp_range_end: 192.168.1.200
 dhcp_default_lease_time: 43200   # 12h, in seconds
@@ -59,6 +59,9 @@ dns_upstream:
 dhcp_static_hosts: []
 #  dhcp_static_hosts:
 #    - { ip: 192.168.1.50, mac: "aa:bb:cc:dd:ee:ff", name: printer }
+
+# --- Kea logging ---
+kea_log_severity: "INFO"
 
 # --- WireGuard ---
 wireguard_enabled: true
