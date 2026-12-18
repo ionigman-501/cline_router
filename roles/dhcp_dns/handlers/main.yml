@@ -1,7 +1,17 @@
 ---
-- name: Restart dnsmasq
+- name: Restart bind9
   ansible.builtin.service:
-    name: dnsmasq
+    name: bind9
+    state: restarted
+
+- name: Reload bind9
+  ansible.builtin.service:
+    name: bind9
+    state: reloaded
+
+- name: Restart isc-dhcp-server
+  ansible.builtin.service:
+    name: isc-dhcp-server
     state: restarted
 
 - name: Restart systemd-resolved

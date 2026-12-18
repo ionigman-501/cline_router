@@ -1,0 +1,38 @@
+// Managed by Ansible — do not edit by hand
+// /etc/bind/named.conf.options
+
+acl "trusted" {
+    localhost;
+    {{ lan_network }};
+{% if wireguard_enabled %}
+    {{ wireguard_network }};
+{% endif %}
+};
+
+options {
+    directory "/var/cache/bind";
+
+    // Recurse for LAN/VPN clients, forward everything else upstream
+    recursion yes;
+    allow-recursion { trusted; };
+    allow-query { trusted; };
+
+    // Bind to loopback, LAN and WireGuard addresses only (never WAN)
+    listen-on port 53 {
+        127.0.0.1;
+        {{ lan_ip }};
+{% if wireguard_enabled %}
+        {{ wireguard_address | ansible.builtin.ipaddr('address') }};
+{% endif %}
+    };
+    listen-on-v6 { none; };
+
+    forwarders {
+{% for server in dns_upstream %}
+        {{ server }};
+{% endfor %}
+    };
+    forward only;
+
+    dnssec-validation auto;
+};

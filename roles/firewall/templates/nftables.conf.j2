@@ -26,16 +26,20 @@ table inet filter {
         # SSH
         tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
 
-        # DHCP server (dnsmasq binds udp/67)
+        # DHCP server (isc-dhcp-server binds udp/67 on LAN)
         iif $LAN_IF udp dport 67 accept
 
-        # DNS for LAN clients
+        # DNS for LAN clients (bind9)
         iif $LAN_IF tcp dport 53 accept
         iif $LAN_IF udp dport 53 accept
 
 {% if wireguard_enabled %}
         # WireGuard (UDP, no connection tracking needed — WG handles auth)
         udp dport {{ wireguard_port }} accept
+
+        # DNS for WireGuard clients
+        iif {{ wireguard_interface }} tcp dport 53 accept
+        iif {{ wireguard_interface }} udp dport 53 accept
 {% endif %}
 
         # Extra services on the router reachable from LAN

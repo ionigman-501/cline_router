@@ -1,0 +1,14 @@
+// Managed by Ansible — do not edit by hand
+// /etc/bind/named.conf.local
+
+// Forward zone for the LAN domain
+zone "{{ dns_domain }}" {
+    type master;
+    file "/etc/bind/db.{{ dns_domain }}";
+};
+
+// Reverse zone for the LAN subnet
+zone "{{ dns_reverse_zone }}" {
+    type master;
+    file "/etc/bind/db.{{ dns_reverse_zone.split('.in-addr.arpa')[0] }}";
+};

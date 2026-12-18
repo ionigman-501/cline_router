@@ -1,0 +1,16 @@
+; Managed by Ansible — do not edit by hand
+; Forward zone for {{ dns_domain }}
+$TTL 3600
+@   IN  SOA ns.{{ dns_domain }}. admin.{{ dns_domain }}. (
+        {{ ansible_date_time.epoch }}   ; serial (unix time, increases on every run)
+        3600                            ; refresh
+        900                             ; retry
+        604800                          ; expire
+        300 )                           ; negative cache TTL
+
+@       IN  NS      ns.{{ dns_domain }}.
+ns      IN  A       {{ lan_ip }}
+router  IN  A       {{ lan_ip }}
+{% for host in dhcp_static_hosts %}
+{{ host.name }} IN  A       {{ host.ip }}
+{% endfor %}

@@ -1,0 +1,15 @@
+; Managed by Ansible — do not edit by hand
+; Reverse zone for {{ lan_network }}
+$TTL 3600
+@   IN  SOA ns.{{ dns_domain }}. admin.{{ dns_domain }}. (
+        {{ ansible_date_time.epoch }}   ; serial (unix time, increases on every run)
+        3600                            ; refresh
+        900                             ; retry
+        604800                          ; expire
+        300 )                           ; negative cache TTL
+
+@       IN  NS      ns.{{ dns_domain }}.
+{{ lan_ip.split('.')[-1] }}       IN  PTR     router.{{ dns_domain }}.
+{% for host in dhcp_static_hosts %}
+{{ host.ip.split('.')[-1] }}      IN  PTR     {{ host.name }}.{{ dns_domain }}.
+{% endfor %}

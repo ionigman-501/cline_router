@@ -45,16 +45,19 @@ firewall_lan_tcp_allowed: []        # extra ports LAN hosts may hit on the route
 firewall_lan_udp_allowed: []
 firewall_trusted_lan_hosts: []      # LAN IPs allowed full access to the router
 
-# --- dnsmasq (DHCP + DNS for LAN) ---
-dnsmasq_dhcp_start: 192.168.1.100
-dnsmasq_dhcp_end: 192.168.1.200
-dnsmasq_dhcp_lease_time: 12h
-dnsmasq_domain: lan
-dnsmasq_upstream_dns:
+# --- DHCP (isc-dhcp-server) + DNS (bind9) for the LAN ---
+dhcp_range_start: 192.168.1.100
+dhcp_range_end: 192.168.1.200
+dhcp_default_lease_time: 43200   # 12h, in seconds
+dhcp_max_lease_time: 86400       # 24h, in seconds
+dns_domain: lan
+# Reverse zone for the LAN /24 (derived default works for /24 subnets)
+dns_reverse_zone: "{{ lan_network.split('/')[0].split('.')[:3] | reverse | join('.') }}.in-addr.arpa"
+dns_upstream:
   - 1.1.1.1
   - 9.9.9.9
-dnsmasq_static_hosts: []
-#  dnsmasq_static_hosts:
+dhcp_static_hosts: []
+#  dhcp_static_hosts:
 #    - { ip: 192.168.1.50, mac: "aa:bb:cc:dd:ee:ff", name: printer }
 
 # --- WireGuard ---

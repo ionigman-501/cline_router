@@ -11,7 +11,7 @@ running **Debian 13 (Trixie)**.
 | `common` | Base packages, sysctls (IP forwarding, BBR, syncookies), unattended-upgrades, hardened `sshd_config` |
 | `network` | `/etc/network/interfaces` — WAN (DHCP or static) + LAN on the X550 ports |
 | `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH, drop logging |
-| `dhcp_dns` | `dnsmasq` — DHCP for the LAN + caching DNS forwarder, static leases |
+| `dhcp_dns` | `bind9` + `isc-dhcp-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
 | `wireguard` | Remote-access VPN on `wg0`, with auto-generated or supplied keys, and NAT for VPN clients |
 
 ## Layout
