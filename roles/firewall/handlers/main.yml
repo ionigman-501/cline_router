@@ -10,3 +10,10 @@
     state: restarted
     daemon_reload: true
 
+- name: Reload systemd and restart port_forward
+  ansible.builtin.systemd_service:
+    name: port_forward
+    state: restarted
+    daemon_reload: true
+
+

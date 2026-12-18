@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""port_forward - manage inbound WAN port forwards (DNAT) to LAN hosts.
+
+Each forward maps a WAN port to a target IP:port on the LAN, for BOTH
+TCP and UDP. Forwards are persisted in /etc/port_forward.conf and
+re-applied at boot by port_forward.service.
+
+Implemented as a dedicated nftables table 'inet port_forward' with:
+  - a prerouting chain (priority -100) doing the DNAT on the WAN if,
+  - a forward chain (priority -300) accepting the DNAT'd traffic, since
+    the main filter forward chain is policy drop,
+  - a postrouting chain (priority 100) masquerading DNAT'd traffic back
+    out the LAN interface (NAT reflection), so LAN clients can reach the
+    service via the WAN address too.
+
+Replies/established traffic is handled by the main firewall's
+'ct state established,related accept' rules.
+
+Must run as root.
+
+Usage:
+  port_forward add FWD_PORT TARGET_IP [TARGET_PORT] [--note "text"]
+  port_forward delete FWD_PORT
+  port_forward list
+  port_forward apply
+
+If TARGET_PORT is omitted it defaults to FWD_PORT. Both tcp and udp are
+forwarded. FWD_PORT is the key: one forward per WAN port.
+
+Options:
+  -w, --wan-interface IFACE    override the WAN interface
+  -l, --lan-interface IFACE    override the LAN interface
+                               (defaults: /etc/default/port_forward)
+"""
+
+import argparse
+import ipaddress
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+DEFAULTS_FILE = "/etc/default/port_forward"
+STATE_FILE = "/etc/port_forward.conf"
+TABLE_FAMILY = "inet"
+TABLE_NAME = "port_forward"
+NAT_PRIORITY = -100     # same hook/priority as the managed nat table
+FORWARD_PRIORITY = -300  # before the main filter table (priority 0)
+POSTROUTING_PRIORITY = 100
+IFACE_RE = re.compile(r"^[A-Za-z0-9._@-]{1,15}$")
+NOTE_RE = re.compile(r"[\r\n]")
+
+STATE_HEADER = (
+    "# WAN port forwards managed by /usr/local/sbin/port_forward.\n"
+    "# One entry per line: <fwd_port> <target_ip> <target_port>[ # note]\n"
+    "# Re-applied at boot by port_forward.service. Ansible creates this\n"
+    "# file once and never overwrites it - use the tool to edit it.\n"
+)
+
+# ---------------------------------------------------------------- utilities
+
+
+def die(msg, code=1):
+    print(f"error: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def require_root():
+    if os.geteuid() != 0:
+        die("this tool must be run as root (use sudo)")
+
+
+def run(cmd, check=True):
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if check and proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()
+        die(f"command failed: {' '.join(cmd)}\n{err}")
+    return proc
+
+
+def nft(script):
+    """Run an nft script atomically: validate with 'nft -c -f' first."""
+    fd, path = tempfile.mkstemp(prefix=".port_forward.", suffix=".nft")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(script)
+        check = run(["nft", "-c", "-f", path], check=False)
+        if check.returncode != 0:
+            die(
+                "generated ruleset failed validation:\n"
+                + (check.stderr or check.stdout or "").strip()
+            )
+        run(["nft", "-f", path])
+    finally:
+        os.unlink(path)
+
+
+def read_defaults():
+    """Read WAN_IF / LAN_IF from the Ansible-deployed defaults file."""
+    values = {}
+    try:
+        with open(DEFAULTS_FILE) as fh:
+            for line in fh:
+                line = line.strip()
+                if "=" in line and not line.startswith("#"):
+                    key, val = line.split("=", 1)
+                    values[key.strip()] = val.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return values
+
+
+def validate_iface(iface, what):
+    if not iface or not IFACE_RE.match(iface):
+        die(f"invalid {what} interface name: {iface!r}")
+    if not os.path.exists(f"/sys/class/net/{iface}"):
+        die(f"{what} interface {iface!r} does not exist on this host")
+    return iface
+
+
+def table_exists():
+    proc = run(
+        ["nft", "list", "table", TABLE_FAMILY, TABLE_NAME], check=False,
+    )
+    return proc.returncode == 0
+
+
+def validate_port(value, what):
+    try:
+        port = int(str(value).strip())
+    except ValueError:
+        die(f"invalid {what} port: {value!r}")
+    if not 1 <= port <= 65535:
+        die(f"{what} port out of range (1-65535): {port}")
+    return port
+
+
+def validate_target_ip(value):
+    try:
+        addr = ipaddress.ip_address(value.strip())
+    except ValueError as exc:
+        die(f"invalid target IP {value!r}: {exc}")
+    if addr.version != 4:
+        die(f"target must be an IPv4 LAN address (got {addr})")
+    return str(addr)
+
+
+# ------------------------------------------------------------- state file
+
+
+def load_state():
+    """Read the state file -> {fwd_port: (target_ip, target_port, note)}."""
+    forwards = {}
+    if not os.path.exists(STATE_FILE):
+        return forwards
+    with open(STATE_FILE) as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            body, _, note = line.partition("#")
+            parts = body.split()
+            if len(parts) not in (2, 3):
+                die(f"{STATE_FILE}:{lineno}: malformed entry: {line!r}")
+            fwd_port = validate_port(parts[0], "forward")
+            target_ip = validate_target_ip(parts[1])
+            target_port = (
+                validate_port(parts[2], "target") if len(parts) == 3
+                else fwd_port
+            )
+            forwards[fwd_port] = (target_ip, target_port, note.strip())
+    return forwards
+
+
+def atomic_write_state(forwards):
+    """Write the state file atomically (same-filesystem temp + rename)."""
+    directory = os.path.dirname(os.path.abspath(STATE_FILE)) or "/"
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".port_forward.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(STATE_HEADER)
+            for fwd_port in sorted(forwards):
+                target_ip, target_port, note = forwards[fwd_port]
+                suffix = f"  # {note}" if note else ""
+                fh.write(
+                    f"{fwd_port} {target_ip} {target_port}{suffix}\n"
+                )
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, STATE_FILE)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+# ------------------------------------------------------------ nftables table
+
+
+def build_table_script(wan_if, lan_if, forwards):
+    """Render the full port_forward table for the given entries."""
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        f"table {TABLE_FAMILY} {TABLE_NAME} {{",
+        f"    # WAN port forwards - managed by port_forward, applied {stamp}",
+        "    chain prerouting_dnat {",
+        f"        type nat hook prerouting priority {NAT_PRIORITY}; "
+        "policy accept;",
+    ]
+    for fwd_port in sorted(forwards):
+        target_ip, target_port, _ = forwards[fwd_port]
+        for proto in ("tcp", "udp"):
+            lines.append(
+                f'        iifname "{wan_if}" {proto} dport {fwd_port} '
+                f"counter dnat to {target_ip}:{target_port}"
+            )
+    lines += [
+        "    }",
+        "    chain forward_allow {",
+        f"        type filter hook forward priority {FORWARD_PRIORITY}; "
+        "policy accept;",
+        "        # let DNAT'd inbound traffic through the drop-default",
+        "        # main forward chain (replies ride established,related)",
+        "        ct status dnat counter accept",
+        "    }",
+        "    chain postrouting_reflect {",
+        f"        type nat hook postrouting priority "
+        f"{POSTROUTING_PRIORITY}; policy accept;",
+        "        # NAT reflection: LAN clients reaching a forwarded service",
+        "        # via the WAN address must see the router as the source",
+        f'        oifname "{lan_if}" ct status dnat counter masquerade',
+        "    }",
+        "}",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def rebuild_table(wan_if, lan_if):
+    """Atomically rebuild the table from the state file. Returns entries."""
+    forwards = load_state()
+    script = (
+        f"delete table {TABLE_FAMILY} {TABLE_NAME} 2>/dev/null;\n"
+        + build_table_script(wan_if, lan_if, forwards)
+    )
+    nft(script)
+    return forwards
+
+# ---------------------------------------------------------------- commands
+
+
+def cmd_add(fwd_port, target_ip, target_port, note, ifaces):
+    wan_if, lan_if = ifaces
+    fwd_port = validate_port(fwd_port, "forward")
+    target_ip = validate_target_ip(target_ip)
+    target_port = (
+        validate_port(target_port, "target") if target_port else fwd_port
+    )
+    if note and NOTE_RE.search(note):
+        die("--note must be a single line")
+    forwards = load_state()
+    if fwd_port in forwards:
+        old_ip, old_port, _ = forwards[fwd_port]
+        die(
+            f"forward port {fwd_port} is already in use "
+            f"(-> {old_ip}:{old_port}). Delete it first."
+        )
+    forwards[fwd_port] = (target_ip, target_port, note or "")
+    atomic_write_state(forwards)
+    rebuild_table(wan_if, lan_if)
+    shown = f" ({note})" if note else ""
+    print(
+        f"FORWARDING WAN tcp+udp port {fwd_port} -> "
+        f"{target_ip}:{target_port}{shown}. "
+        f"Persisted in {STATE_FILE}."
+    )
+
+
+def cmd_delete(fwd_port, ifaces):
+    wan_if, lan_if = ifaces
+    fwd_port = validate_port(fwd_port, "forward")
+    forwards = load_state()
+    if fwd_port not in forwards:
+        print(f"no forward on port {fwd_port} - nothing to do.")
+        return
+    target_ip, target_port, _ = forwards.pop(fwd_port)
+    atomic_write_state(forwards)
+    rebuild_table(wan_if, lan_if)
+    print(f"REMOVED forward {fwd_port} -> {target_ip}:{target_port}.")
+
+
+def cmd_list():
+    forwards = load_state()
+    if forwards:
+        print(f"Port forwards ({STATE_FILE}): {len(forwards)} entries")
+        for fwd_port in sorted(forwards):
+            target_ip, target_port, note = forwards[fwd_port]
+            suffix = f"  # {note}" if note else ""
+            print(
+                f"  wan tcp+udp {fwd_port} -> "
+                f"{target_ip}:{target_port}{suffix}"
+            )
+    else:
+        print(f"Port forwards ({STATE_FILE}): none")
+    if table_exists():
+        print("\nLive nftables rules:")
+        proc = run(["nft", "list", "table", TABLE_FAMILY, TABLE_NAME])
+        print(proc.stdout.rstrip())
+    else:
+        print(
+            "\nnftables table not loaded - run 'port_forward apply' "
+            "(happens automatically at boot)."
+        )
+
+
+def cmd_apply(ifaces):
+    wan_if, lan_if = ifaces
+    forwards = rebuild_table(wan_if, lan_if)
+    print(
+        f"Applied {len(forwards)} port forward(s) to table "
+        f"{TABLE_FAMILY} {TABLE_NAME} (WAN: {wan_if}, LAN: {lan_if})."
+    )
+
+
+# ------------------------------------------------------------------- main
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="port_forward",
+        description="Manage inbound WAN port forwards (tcp+udp DNAT).",
+    )
+    parser.add_argument(
+        "-w", "--wan-interface",
+        help="WAN interface (default: from /etc/default/port_forward)",
+    )
+    parser.add_argument(
+        "-l", "--lan-interface",
+        help="LAN interface (default: from /etc/default/port_forward)",
+    )
+    parser.add_argument("--note", help="comment stored with a forward")
+    parser.add_argument(
+        "command", choices=["add", "delete", "list", "apply"],
+        help="add/delete a forward, list entries, re-apply state",
+    )
+    parser.add_argument(
+        "fwd_port", nargs="?",
+        help="WAN port to forward (add/delete)",
+    )
+    parser.add_argument(
+        "target_ip", nargs="?",
+        help="LAN target IP (add)",
+    )
+    parser.add_argument(
+        "target_port", nargs="?",
+        help="LAN target port (add; default: same as forward port)",
+    )
+    args = parser.parse_args()
+
+    require_root()
+    if shutil.which("nft") is None:
+        die("nft not found in PATH - is the nftables package installed?")
+
+    if args.command == "list":
+        cmd_list()
+        return
+
+    defaults = read_defaults()
+    wan_if = validate_iface(
+        args.wan_interface or defaults.get("WAN_IF")
+        or die(
+            "no WAN interface: pass --wan-interface or set WAN_IF in "
+            f"{DEFAULTS_FILE}"
+        ),
+        "WAN",
+    )
+    lan_if = validate_iface(
+        args.lan_interface or defaults.get("LAN_IF")
+        or die(
+            "no LAN interface: pass --lan-interface or set LAN_IF in "
+            f"{DEFAULTS_FILE}"
+        ),
+        "LAN",
+    )
+    ifaces = (wan_if, lan_if)
+
+    if args.command == "apply":
+        cmd_apply(ifaces)
+    elif args.command == "add":
+        if not args.fwd_port or not args.target_ip:
+            die(
+                "usage: port_forward add FWD_PORT TARGET_IP "
+                "[TARGET_PORT] [--note TEXT]"
+            )
+        cmd_add(
+            args.fwd_port, args.target_ip, args.target_port,
+            args.note, ifaces,
+        )
+    else:  # delete
+        if not args.fwd_port:
+            die("usage: port_forward delete FWD_PORT")
+        cmd_delete(args.fwd_port, ifaces)
+
+
+if __name__ == "__main__":
+    main()
+

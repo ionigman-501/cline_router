@@ -1,0 +1,15 @@
+[Unit]
+# Deployed by Ansible (roles/firewall) - re-applies the persistent WAN port
+# forwards (/etc/port_forward.conf, managed by port_forward) after the
+# nftables service loads /etc/nftables.conf (which flushes the ruleset).
+Description=Apply WAN port forwards (port_forward)
+After=nftables.service
+Requires=nftables.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/port_forward apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

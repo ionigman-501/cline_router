@@ -89,3 +89,48 @@
     state: started
     enabled: true
 
+- name: Deploy port_forward defaults (WAN/LAN interfaces)
+  ansible.builtin.template:
+    src: port_forward.default.j2
+    dest: /etc/default/port_forward
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create port_forward state file (managed at runtime by port_forward)
+  ansible.builtin.copy:
+    dest: /etc/port_forward.conf
+    content: |
+      # WAN port forwards managed by /usr/local/sbin/port_forward.
+      # One entry per line: <fwd_port> <target_ip> <target_port>[ # note]
+      # Re-applied at boot by port_forward.service. Ansible creates this
+      # file once and never overwrites it - use the tool to edit it.
+    owner: root
+    group: root
+    mode: "0644"
+    force: false
+
+- name: Deploy port_forward WAN port-forwarding tool
+  ansible.builtin.copy:
+    src: port_forward
+    dest: /usr/local/sbin/port_forward
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy port_forward boot service (re-applies the forwards)
+  ansible.builtin.template:
+    src: port_forward.service.j2
+    dest: /etc/systemd/system/port_forward.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd and restart port_forward
+
+- name: Enable port_forward service
+  ansible.builtin.service:
+    name: port_forward
+    state: started
+    enabled: true
+
+

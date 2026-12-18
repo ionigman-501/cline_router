@@ -169,7 +169,45 @@ How it works:
   `nftables.service`) re-applies the list at every boot. The `counter`
   on each drop rule lets you see blocked packet counts in `wan_block list`.
 
+## WAN port forwarding (`port_forward`)
+
+The `firewall` role also deploys `/usr/local/sbin/port_forward`, a Python 3
+tool for persistent inbound **port forwards (DNAT)** from the WAN to LAN
+hosts — both TCP and UDP:
+
+```bash
+port_forward add 80 192.168.0.66 8080            # WAN :80 -> 192.168.0.66:8080
+port_forward add 53 192.168.0.53                 # target port defaults to the forward port
+port_forward add 8443 192.168.0.10 443 --note "home assistant"
+port_forward delete 80                           # remove by forward port
+port_forward list                                # entries + live rules/counters
+port_forward apply                               # rebuild nftables from state file
+```
+
+How it works:
+
+- Forwards are kept in `/etc/port_forward.conf` (created once by Ansible,
+  then managed only by the tool — playbook runs never clobber it) and
+  re-applied at every boot by `port_forward.service` (oneshot, after
+  `nftables.service`).
+- Every change atomically rebuilds a dedicated `inet port_forward`
+  nftables table (validated with `nft -c -f` before applying):
+  - `prerouting` chain (priority -100): `iifname <WAN> tcp/udp dport N
+    counter dnat to IP:PORT`
+  - `forward` chain (priority -300): accepts `ct status dnat` traffic,
+    which the drop-default main forward chain would otherwise discard
+    (reply/established traffic rides the main table's
+    `ct state established,related accept`)
+  - `postrouting` chain (priority 100): masquerades DNAT'd traffic out
+    the LAN interface (**NAT reflection**), so LAN clients can reach the
+    service via the router's WAN address too
+- The forward port is the key — one forward per WAN port; `add` refuses
+  to clobber an existing one (delete it first). Interfaces come from
+  `/etc/default/port_forward` (`WAN_IF`/`LAN_IF`, overridable per
+  invocation). The `counter` on each rule feeds `port_forward list`.
+
 ## WireGuard client onboarding
+
 
 
 
