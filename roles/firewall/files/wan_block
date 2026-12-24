@@ -94,6 +94,7 @@ def nft(script):
         run(["nft", "-f", path])
     finally:
         os.unlink(path)
+        
 
 
 def default_wan_interface():
@@ -254,11 +255,11 @@ def build_table_script(iface, entries):
     return script
 
 
-def rebuild_table(iface):
+def rebuild_table(iface): # had '2>/dev/null' before the ';' at the end of the delete table thing.
     """Atomically rebuild the table from the state file. Returns entries."""
     entries = load_state()
     script = (
-        f"delete table {TABLE_FAMILY} {TABLE_NAME} 2>/dev/null;\n"
+        f"destroy table {TABLE_FAMILY} {TABLE_NAME};\n"
         + build_table_script(iface, entries)
     )
     nft(script)

@@ -21,12 +21,18 @@
       - isc-dhcp-common
     state: absent
 
-- name: Disable systemd-resolved stub listener (port 53 conflict)
-  ansible.builtin.lineinfile:
-    path: /etc/systemd/resolved.conf
-    regexp: '^#?DNSStubListener='
-    line: 'DNSStubListener=no'
-  notify: Restart systemd-resolved
+#- name: Disable systemd-resolved stub listener (port 53 conflict)
+#  ansible.builtin.lineinfile:
+#    path: /etc/systemd/resolved.conf
+#    regexp: '^#?DNSStubListener='
+#    line: 'DNSStubListener=no'
+#  notify: Restart systemd-resolved
+
+
+
+
+
+
 
 - name: Deploy BIND options (forwarders, listen addresses, ACLs)
   ansible.builtin.template:
@@ -112,15 +118,19 @@
     group: root
     mode: "0644"
 
-- name: Deploy Kea DHCPv4 configuration
+
+- name: Deploy Kea DHCPv4 configuration # kea needs to run as _kea:_kea, and the validate check runs as root, and kea cannot run as root, so we have to make a script and have it run as _kea
   ansible.builtin.template:
     src: kea-dhcp4.conf.j2
     dest: /etc/kea/kea-dhcp4.conf
-    owner: root
-    group: root
+    owner: _kea
+    group: _kea
     mode: "0640"
-    validate: "kea-dhcp4 -t %s"
+    validate: 'sh -c "tmp=$(mktemp /etc/kea/.kea-dhcp4.XXXXXX.conf); trap \"rm -f $tmp\" EXIT; cp %s $tmp && chown _kea:_kea $tmp && chmod 0640 $tmp && su -s /bin/sh _kea -c \"/usr/sbin/kea-dhcp4 -t $tmp\""'
   notify: Restart kea-dhcp4-server
+  
+
+
 
 - name: Enable and start bind9
   ansible.builtin.service:

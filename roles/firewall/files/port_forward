@@ -241,7 +241,7 @@ def rebuild_table(wan_if, lan_if):
     """Atomically rebuild the table from the state file. Returns entries."""
     forwards = load_state()
     script = (
-        f"delete table {TABLE_FAMILY} {TABLE_NAME} 2>/dev/null;\n"
+        f"destroy table {TABLE_FAMILY} {TABLE_NAME};\n"
         + build_table_script(wan_if, lan_if, forwards)
     )
     nft(script)

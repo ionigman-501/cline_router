@@ -6,8 +6,8 @@
 # --- Network interfaces (Intel X550-T2, ixgbe driver) ---
 # On Debian 13 predictable names are typically enp2s0f0 / enp2s0f1 for the
 # X550-T2 (PCI slot 2). Run `ip link` on the box to confirm before applying.
-wan_interface: enp2s0f0
-lan_interface: enp2s0f1
+wan_interface: enp2s0
+lan_interface: eno1
 
 # --- WAN settings ---
 # "dhcp" for typical ISP, or set a static config:
@@ -50,7 +50,7 @@ dhcp_range_start: 192.168.1.100
 dhcp_range_end: 192.168.1.200
 dhcp_default_lease_time: 43200   # 12h, in seconds
 dhcp_max_lease_time: 86400       # 24h, in seconds
-dns_domain: lan
+dns_domain: bigblack.lan
 # Reverse zone for the LAN /24 (derived default works for /24 subnets)
 dns_reverse_zone: "{{ lan_network.split('/')[0].split('.')[:3] | reverse | join('.') }}.in-addr.arpa"
 dns_upstream:
@@ -64,7 +64,7 @@ dhcp_static_hosts: []
 kea_log_severity: "INFO"
 
 # --- WireGuard ---
-wireguard_enabled: true
+wireguard_enabled: false
 wireguard_port: 51820
 wireguard_interface: wg0
 wireguard_address: 10.44.0.1/24
