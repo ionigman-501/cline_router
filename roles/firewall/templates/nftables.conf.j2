@@ -26,7 +26,7 @@ table inet filter {
         # SSH
         tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
 
-        # DHCP server (isc-dhcp-server binds udp/67 on LAN)
+        # DHCP server (kea-dhcp4-server binds udp/67 on LAN)
         iif $LAN_IF udp dport 67 accept
 
         # DNS for LAN clients (bind9)
