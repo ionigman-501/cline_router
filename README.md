@@ -1,5 +1,10 @@
 # cline_router — Ansible-managed Debian router
 
+* To Do:
+- netflows and telegraf
+
+
+
 Configuration management for a home router built on a **Lenovo ThinkCentre M920x**
 (i5-9600T, 64GB RAM, 1TB SSD) with an **Intel X550-T2** dual-port 10GbE NIC,
 running **Debian 13 (Trixie)**.
