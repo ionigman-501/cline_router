@@ -656,10 +656,18 @@ def static_hosts():
             data = json.loads(strip_json_comments(fh.read()))
     except (OSError, json.JSONDecodeError, ValueError):
         return []
+    if isinstance(data, dict):
+        data = data.get("hosts", [])
+    if not isinstance(data, list):
+        return []
     return [
-        {"name": h.get("name", ""), "mac": norm_mac(h.get("mac", "")), "ip": h.get("ip")}
+        {
+            "name": h.get("name", ""),
+            "mac": norm_mac(h["mac"]) if isinstance(h.get("mac"), str) else None,
+            "ip": h.get("ip"),
+        }
         for h in data
-        if h.get("ip")
+        if isinstance(h, dict) and h.get("ip")
     ]
 
 # ------------------------------------------------------------------ commands
