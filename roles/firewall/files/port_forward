@@ -213,7 +213,7 @@ def build_table_script(wan_if, lan_if, forwards):
         for proto in ("tcp", "udp"):
             lines.append(
                 f'        iifname "{wan_if}" {proto} dport {fwd_port} '
-                f"counter dnat to {target_ip}:{target_port}"
+                f"counter dnat ip to {target_ip}:{target_port}"
             )
     lines += [
         "    }",

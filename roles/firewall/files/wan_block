@@ -346,7 +346,7 @@ def cmd_clear(iface, assume_yes):
             return
     atomic_write_state({})
     if table_exists():
-        nft(f"delete table {TABLE_FAMILY} {TABLE_NAME}\n")
+        nft(f"destroy table {TABLE_FAMILY} {TABLE_NAME}\n")
     print("Blocklist cleared - all sources unblocked.")
 
 

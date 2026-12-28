@@ -141,9 +141,10 @@ def cmd_on(iface, keep_conntrack):
     }}
 }}
 """
-    # 'delete table ... 2>/dev/null' makes re-enabling idempotent/atomic.
+    # 'destroy' (unlike 'delete') never fails on a missing table, so
+    # first-run and re-enabling are both idempotent/atomic.
     nft(
-        f"delete table {TABLE_FAMILY} {TABLE_NAME} 2>/dev/null;\n" + script
+        f"destroy table {TABLE_FAMILY} {TABLE_NAME};\n" + script
     )
     if not keep_conntrack:
         flush_conntrack()
@@ -162,7 +163,7 @@ def cmd_off():
     if not table_exists():
         print("protective_shell is not active - nothing to do.")
         return
-    nft(f"delete table {TABLE_FAMILY} {TABLE_NAME}\n")
+    nft(f"destroy table {TABLE_FAMILY} {TABLE_NAME}\n")
     print("protective_shell OFF: normal firewall rules are in effect again.")
 
 
