@@ -369,16 +369,59 @@ def cmd_expire(args):
 # ------------------------------------------------------- Kea config handling
 
 
+def strip_json_comments(text):
+    """Remove // and /* */ comments from JSON text (string-aware).
+
+    Kea accepts C-style comments in its config files, but Python's json
+    module does not. Characters inside JSON strings are preserved.
+    """
+    out = []
+    i, n = 0, len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            if nxt == "*":
+                end = text.find("*/", i + 2)
+                if end == -1:
+                    raise ValueError("unterminated /* comment")
+                i = end + 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def read_config(path):
     """Read kea-dhcp4.conf (Kea accepts // comments) and return the JSON dict."""
     try:
         with open(path) as fh:
-            return json.load(fh)
+            return json.loads(strip_json_comments(fh.read()))
     except FileNotFoundError:
         die(f"{path} not found - has the Ansible dhcp_dns role been applied?")
     except PermissionError:
         die(f"cannot read {path} (run as root?)")
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         die(f"{path} is not valid JSON: {exc}")
 
 
@@ -421,10 +464,10 @@ def load_reservations(path):
     """Load the runtime reservations JSON file -> list of {name, mac, ip}."""
     try:
         with open(path) as fh:
-            data = json.load(fh)
+            data = json.loads(strip_json_comments(fh.read()))
     except FileNotFoundError:
         data = {}
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         die(f"{path} is not valid JSON: {exc}")
     hosts = []
     for res in data.get("reservations", []):
@@ -610,8 +653,8 @@ def static_hosts():
     """Ansible-managed static hosts (dhcp_static_hosts), pure JSON sidecar."""
     try:
         with open(STATIC_HOSTS_FILE) as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
+            data = json.loads(strip_json_comments(fh.read()))
+    except (OSError, json.JSONDecodeError, ValueError):
         return []
     return [
         {"name": h.get("name", ""), "mac": norm_mac(h.get("mac", "")), "ip": h.get("ip")}
