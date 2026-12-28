@@ -491,19 +491,35 @@ def finish_change(args, message):
 
 
 def load_reservations(path):
-    """Load the runtime reservations JSON file -> list of {name, mac, ip}."""
+    """Load the runtime reservations JSON file -> list of {name, mac, ip}.
+
+    The file uses the internal name/mac/ip keys written by
+    save_reservations (NOT the Kea config's hw-address/ip-address/
+    hostname keys; those are produced by sync_config_reservations).
+    """
     try:
         with open(path) as fh:
             data = json.loads(strip_json_comments(fh.read()))
     except FileNotFoundError:
+        print(f"warning: {path} not found - starting with no runtime reservations")
         data = {}
     except (json.JSONDecodeError, ValueError) as exc:
         die(f"{path} is not valid JSON: {exc}")
+    if isinstance(data, list):
+        data = {"reservations": data}
+    if not isinstance(data, dict):
+        return []
+    entries = data.get("reservations")
+    if not isinstance(entries, list):
+        return []
     hosts = []
-    for res in data.get("reservations", []):
-        mac = norm_mac(res.get("hw-address", ""))
-        ip = res.get("ip-address")
-        name = res.get("hostname") or (
+    for res in entries:
+        if not isinstance(res, dict):
+            continue
+        mac_raw = res.get("mac")
+        mac = norm_mac(mac_raw) if isinstance(mac_raw, str) else None
+        ip = res.get("ip")
+        name = res.get("name") or (
             "reserved-" + mac.replace(":", "") if mac else "reserved"
         )
         if mac and ip:
@@ -793,7 +809,10 @@ def cmd_unreserve(args):
 def cmd_show_reservations(args):
     """List configured reservations: Ansible static + runtime."""
     static = static_hosts()
+    print(f'reservation file: {args.reservations_file}')
     runtime = load_reservations(args.reservations_file)
+
+
     static_ips = {h["ip"] for h in static}
 
     rows = []
