@@ -76,16 +76,27 @@
     validate: "named-checkzone {{ dns_reverse_zone }} %s"
   notify: Restart bind9
 
-- name: Ensure Kea directories exist
+- name: Ensure Kea runtime directories are owned by _kea
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
-    owner: root
-    group: root
+    owner: _kea
+    group: _kea
     mode: "0755"
   loop:
     - /var/log/kea
     - /var/lib/kea
+
+# dhcp-leases runs as _kea and rewrites files in /etc/kea atomically
+# (temp file + rename in the same directory), so _kea needs write access
+# to the directory itself.
+- name: Make /etc/kea group-writable for _kea (dhcp-leases atomic rewrites)
+  ansible.builtin.file:
+    path: /etc/kea
+    state: directory
+    owner: root
+    group: _kea
+    mode: "0775"
 
 - name: Create Kea reservations file (managed at runtime by dhcp-leases)
   ansible.builtin.copy:
@@ -95,8 +106,8 @@
         "comment": "Runtime host reservations managed by dhcp-leases (/usr/local/sbin/dhcp-leases). Merged into /etc/kea/kea-dhcp4.conf at every Ansible run. Do not edit by hand.",
         "reservations": []
       }
-    owner: root
-    group: root
+    owner: _kea
+    group: _kea
     mode: "0644"
     force: false
 
@@ -143,6 +154,18 @@
     name: kea-dhcp4-server
     state: started
     enabled: true
+
+- name: Allow _kea to restart kea-dhcp4-server via sudo (used by dhcp-leases)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/dhcp-leases
+    content: |
+      # Managed by Ansible (dhcp_dns role). dhcp-leases runs as _kea and
+      # restarts/queries the service with 'sudo -n systemctl ...'.
+      _kea ALL=(root) NOPASSWD: /usr/bin/systemctl restart kea-dhcp4-server, /usr/bin/systemctl is-active kea-dhcp4-server
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"
 
 - name: Deploy dhcp-leases management tool
   ansible.builtin.copy:

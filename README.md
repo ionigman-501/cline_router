@@ -80,8 +80,11 @@ ansible routers -m command -a "ip -br addr"
 ## DHCP lease management (on the router)
 
 The `dhcp_dns` role deploys `/usr/local/sbin/dhcp-leases`, a small Python 3
-tool for day-to-day lease administration (run as root on the router). The
-router now uses **Kea DHCPv4** (`kea-dhcp4-server`) instead of ISC dhcpd:
+tool for day-to-day lease administration. It must run as the unprivileged
+`_kea` user — never as root (a root run rewrites the Kea config/lease files
+as root-owned, and `kea-dhcp4-server` then crashes on its next start).
+Prefix every command with `sudo -u _kea`. The router now uses
+**Kea DHCPv4** (`kea-dhcp4-server`) instead of ISC dhcpd:
 
 ```bash
 dhcp-leases --list                     # all active leases
@@ -105,12 +108,14 @@ Notes:
   `ansible-playbook` runs. For permanent, declarative hosts prefer
   `dhcp_static_hosts` in `group_vars/routers.yml`.
 - Every change validates the config with `kea-dhcp4 -t` and restarts
-  `kea-dhcp4-server`, then checks it came back up. Use `--dry-run` to
-  preview and `--no-restart` to defer the restart.
+  `kea-dhcp4-server` (via a restricted passwordless sudo rule for `_kea`
+  in `/etc/sudoers.d/dhcp-leases`), then checks it came back up. Use
+  `--dry-run` to preview and `--no-restart` to defer the restart.
 - Lease files are backed up as `kea-leases4.csv.bak-<timestamp>`.
 - On first run after migration, `dhcp-leases` auto-imports any host
   reservations from the old ISC `dhcpd.conf` / `dhcpd.reservations` and
-  seeds active leases from `/var/lib/dhcp/dhcpd.leases`.
+  seeds active leases from `/var/lib/dhcp/dhcpd.leases` (seeding is
+  skipped with a note if that file is not readable by `_kea`).
 
 ## Emergency WAN kill switch (`protective_shell`)
 

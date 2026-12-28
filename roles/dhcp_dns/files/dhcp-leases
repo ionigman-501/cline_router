@@ -2,7 +2,15 @@
 """dhcp-leases - manage Kea DHCPv4 (kea-dhcp4-server) leases and reservations.
 
 Designed for the Ansible-managed Debian router in this repo. Must run as
-root for mutating operations.
+the unprivileged '_kea' user - never as root:
+
+    sudo -u _kea dhcp-leases --list
+
+Running as root rewrites /etc/kea/kea-dhcp4.conf and the lease CSV as
+root-owned files that kea-dhcp4-server (which runs as _kea) can no longer
+read or write, so the service crashes on its next start. Service restarts
+go through 'sudo -n systemctl' (restricted rule deployed by the Ansible
+dhcp_dns role at /etc/sudoers.d/dhcp-leases).
 
 Migrated from isc-dhcp-server to Kea:
   * Leases live in the memfile CSV (/var/lib/kea/kea-leases4.csv).
@@ -50,6 +58,8 @@ CONFIG_FILE = "/etc/kea/kea-dhcp4.conf"
 RESERVATIONS_FILE = "/etc/kea/kea-reservations.json"
 STATIC_HOSTS_FILE = "/etc/kea/kea-static-hosts.json"
 SERVICE = "kea-dhcp4-server"
+KEA_USER = "_kea"
+KEA_DHCP4 = shutil.which("kea-dhcp4") or "/usr/sbin/kea-dhcp4"
 
 # Legacy ISC DHCP locations (used for the one-time migration only)
 LEGACY_DHCPD_CONF = "/etc/dhcp/dhcpd.conf"
@@ -101,9 +111,29 @@ def is_ip(value):
     return bool(IPV4_RE.match(value.strip()))
 
 
-def require_root():
-    if os.name != "nt" and os.geteuid() != 0:
-        die("this tool must be run as root (use sudo)")
+def require_kea_user():
+    """Enforce running as the unprivileged _kea user (never root).
+
+    Root-owned rewrites of the Kea config or lease CSV leave files that
+    kea-dhcp4-server (running as _kea) cannot read/write, crashing the
+    service on its next start.
+    """
+    if os.name == "nt":
+        return
+    import pwd
+
+    try:
+        pw = pwd.getpwnam(KEA_USER)
+    except KeyError:
+        die(f"user '{KEA_USER}' does not exist - is kea-dhcp4-server installed?")
+    if os.geteuid() == pw.pw_uid:
+        return
+    who = "root" if os.geteuid() == 0 else pwd.getpwuid(os.geteuid()).pw_name
+    die(
+        f"this tool must run as '{KEA_USER}', not '{who}': running as root "
+        f"leaves root-owned Kea files behind and {SERVICE} crashes on its "
+        f"next start (use: sudo -u {KEA_USER} dhcp-leases ...)"
+    )
 
 
 def run(cmd, check=True):
@@ -140,9 +170,9 @@ def backup_file(path):
 
 def restart_service():
     print(f"Restarting {SERVICE} ...")
-    run(["systemctl", "restart", SERVICE])
+    run(["sudo", "-n", "systemctl", "restart", SERVICE])
     time.sleep(0.5)
-    proc = run(["systemctl", "is-active", SERVICE], check=False)
+    proc = run(["sudo", "-n", "systemctl", "is-active", SERVICE], check=False)
     if proc.stdout.strip() != "active":
         die(
             f"{SERVICE} is not active after restart - check "
@@ -187,7 +217,7 @@ def parse_kea_leases(path):
                     "raw": row,
                 }
     except PermissionError:
-        die(f"cannot read {path} (run as root?)")
+        die(f"cannot read {path} (must be readable by '{KEA_USER}')")
     except OSError as exc:
         die(f"cannot read {path}: {exc}")
     # Drop entries whose lease has already expired (state 0 but expire < now)
@@ -420,7 +450,7 @@ def read_config(path):
     except FileNotFoundError:
         die(f"{path} not found - has the Ansible dhcp_dns role been applied?")
     except PermissionError:
-        die(f"cannot read {path} (run as root?)")
+        die(f"cannot read {path} (must be readable by '{KEA_USER}')")
     except (json.JSONDecodeError, ValueError) as exc:
         die(f"{path} is not valid JSON: {exc}")
 
@@ -433,8 +463,8 @@ def config_subnet4(config):
 
 
 def validate_kea_config(path):
-    """Run kea-dhcp4 -t; die on failure."""
-    run(["kea-dhcp4", "-t", path])
+    """Run kea-dhcp4 -t as _kea; die on failure."""
+    run([KEA_DHCP4, "-t", path])
     print("Config validation OK (kea-dhcp4 -t).")
 
 
@@ -583,11 +613,19 @@ def migrate_legacy_leases(args):
     if not os.path.exists(LEGACY_LEASES):
         return
     print(f"Seeding Kea lease file from legacy {LEGACY_LEASES} ...")
+    try:
+        legacy_fh = open(LEGACY_LEASES)
+    except OSError as exc:
+        print(
+            f"NOTE: cannot read {LEGACY_LEASES} as '{KEA_USER}' ({exc}); "
+            f"skipping legacy lease seeding"
+        )
+        return
     now = int(time.time())
     latest = {}
     current = None
-    with open(LEGACY_LEASES) as fh:
-        for raw in fh:
+    with legacy_fh:
+        for raw in legacy_fh:
             line = raw.strip().rstrip(";")
             m = re.match(r"^lease\s+(\S+)\s*\{", line)
             if m:
@@ -839,11 +877,9 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
+    require_kea_user()
     if len(args.reserve or []) not in (0, 2, 3):
         die("--reserve takes exactly: IP MAC [NAME]")
-    mutating = bool(args.expire or args.reserve or args.unreserve)
-    if mutating and not args.dry_run:
-        require_root()
 
     if args.list is not None:
         cmd_list(args)
