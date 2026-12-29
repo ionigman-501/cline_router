@@ -16,3 +16,5 @@
       tags: [dhcp, dns, bind, kea]
     - role: wireguard
       tags: [wireguard, vpn]
+    - role: dashboard
+      tags: [dashboard]

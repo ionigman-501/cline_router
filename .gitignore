@@ -17,3 +17,8 @@ vault.yml
 # OS
 Thumbs.db
 .DS_Store
+
+# Dashboard (roles/dashboard) build artifacts
+roles/dashboard/files/www/
+roles/dashboard/app/frontend/dist/
+node_modules/

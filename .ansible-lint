@@ -5,3 +5,6 @@ warn_list:
   - risky-shell-pipe
 exclude_paths:
   - .git/
+  - roles/dashboard/app/frontend/node_modules/
+  - roles/dashboard/app/frontend/dist/
+  - roles/dashboard/files/www/

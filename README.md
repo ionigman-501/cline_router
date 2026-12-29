@@ -13,6 +13,7 @@ running **Debian 13 (Trixie)**.
 | `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH (LAN/WireGuard/`ssh_allowed_source_nets` only, never WAN), drop logging |
 | `dhcp_dns` | `bind9` + `kea-dhcp4-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
 | `wireguard` | Remote-access VPN on `wg0`, with auto-generated or supplied keys, and NAT for VPN clients |
+| `dashboard` | RouterDash — LAN-only HTTPS web dashboard (Mantine SPA + FastAPI, mandatory TOTP 2FA), fully self-contained in `roles/dashboard/` (see its README) |
 
 ## Layout
 
@@ -78,6 +79,32 @@ ansible-playbook site.yml --check --diff
 # Ad-hoc: check interfaces on the router
 ansible routers -m command -a "ip -br addr"
 ```
+
+## Web dashboard (RouterDash)
+
+LAN-only HTTPS control panel (Mantine SPA + FastAPI, mandatory TOTP 2FA),
+fully self-contained in `roles/dashboard/` — see its README for the full
+architecture, API list and security model. Quick start:
+
+```bash
+# 1. Build the SPA on the control node (Node.js >= 20; once per frontend change)
+roles/dashboard/app/build.sh
+
+# 2. Deploy
+ansible-playbook site.yml --tags dashboard
+
+# 3. Create the admin (on the router; forces 2FA enrollment at first login)
+ssh <router> "sudo -u routerdash sh -c 'cd /opt/routerdash/app && /opt/routerdash/venv/bin/python -m routerdash.manage create-admin <username>'"
+
+# 4. Trust the LAN CA on your client (one time)
+scp <router>:/etc/routerdash/certs/ca.crt /tmp/routerdash-ca.crt
+sudo cp /tmp/routerdash-ca.crt /usr/local/share/ca-certificates/routerdash-ca.crt
+sudo update-ca-certificates
+```
+
+Then browse to `https://router.bigblack.lan:8443/`. The port is LAN-only
+(`firewall_lan_tcp_allowed` + bind to the LAN address); it is never
+reachable from the WAN.
 
 ## DHCP lease management (on the router)
 

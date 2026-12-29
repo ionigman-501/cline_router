@@ -1,0 +1,23 @@
+# Managed by Ansible (dashboard role). The routerdash app runs unprivileged
+# and may only invoke these exact tools — no shells, no arbitrary commands.
+# Same narrow-sudoers pattern as /etc/sudoers.d/dhcp-leases. Inputs reaching
+# the wildcarded arguments are validated in the app (IP/CIDR/MAC/port/name
+# allowlists) and passed as fixed argv — never through a shell. The zone-file
+# cat rules pin EXACT paths (0640 root:bind files), so even a tampered app
+# environment cannot read anything else.
+{% set root_cmds = [
+    '/usr/local/sbin/wan_block',
+    '/usr/local/sbin/port_forward',
+    '/usr/local/sbin/protective_shell',
+    '/usr/sbin/wg show ' ~ (wireguard_interface | default('wg0')) ~ ' dump',
+    '/usr/sbin/wg show ' ~ (wireguard_interface | default('wg0')) ~ ' pubkey',
+    '/usr/bin/systemctl reboot',
+] %}
+{% if dashboard_dns_domain %}
+{% set _ = root_cmds.append('/bin/cat /etc/bind/db.' ~ dashboard_dns_domain) %}
+{% endif %}
+{% if dashboard_dns_reverse_zone %}
+{% set _ = root_cmds.append('/bin/cat /etc/bind/db.' ~ dashboard_dns_reverse_zone.split('.in-addr.arpa')[0]) %}
+{% endif %}
+{{ dashboard_user }} ALL=(root) NOPASSWD: {{ root_cmds | join(', ') }}
+{{ dashboard_user }} ALL=(_kea) NOPASSWD: /usr/local/sbin/dhcp-leases --list, /usr/local/sbin/dhcp-leases --show-reservations, /usr/local/sbin/dhcp-leases --expire *, /usr/local/sbin/dhcp-leases --reserve *, /usr/local/sbin/dhcp-leases --unreserve *

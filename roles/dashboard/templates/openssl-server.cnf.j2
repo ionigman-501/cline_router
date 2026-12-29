@@ -1,0 +1,17 @@
+[req]
+distinguished_name = dn
+prompt = no
+
+[dn]
+CN = {{ dashboard_hostname }}
+O = {{ dns_domain }}
+
+[v3_req]
+basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = @alt_names
+
+[alt_names]
+DNS.1 = {{ dashboard_hostname }}
+IP.1 = {{ lan_ip }}

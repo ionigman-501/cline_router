@@ -1,0 +1,6 @@
+---
+- name: Reload systemd and restart routerdash
+  ansible.builtin.systemd_service:
+    name: routerdash
+    state: restarted
+    daemon_reload: true

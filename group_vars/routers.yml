@@ -60,7 +60,9 @@ ssh_wan_exposed: false
 ssh_allowed_source_nets: [10.100.10.0/23]
 
 firewall_wan_tcp_allowed: []        # extra ports to expose on WAN (avoid!)
-firewall_lan_tcp_allowed: []        # extra ports LAN hosts may hit on the router
+# RouterDash (dashboard role) listens on LAN only — keep in sync with
+# dashboard_port in roles/dashboard/defaults/main.yml.
+firewall_lan_tcp_allowed: [8443]    # extra ports LAN hosts may hit on the router
 firewall_lan_udp_allowed: []
 firewall_trusted_lan_hosts: []      # LAN IPs allowed full access to the router
 

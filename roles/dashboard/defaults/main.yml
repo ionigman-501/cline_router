@@ -1,0 +1,55 @@
+---
+# ============================================================
+# Dashboard (RouterDash) — role-local tunables.
+# Everything lives in this role: app source under app/,
+# deployed artifacts under /opt/routerdash, state under
+# /var/lib/routerdash, config under /etc/routerdash.
+# Override any of these in group_vars/routers.yml if needed.
+# ============================================================
+
+# --- Service endpoint ---
+# Bound to the LAN address only; the firewall role must allow
+# dashboard_port in firewall_lan_tcp_allowed (LAN input).
+dashboard_port: 8443
+dashboard_bind_address: "{{ lan_ip }}"
+dashboard_hostname: "router.{{ dns_domain }}"
+
+# --- Paths / user ---
+dashboard_user: routerdash
+dashboard_app_dir: /opt/routerdash
+dashboard_data_dir: /var/lib/routerdash
+dashboard_config_dir: /etc/routerdash
+
+# --- Sessions / auth ---
+dashboard_session_idle_minutes: 30
+dashboard_session_absolute_hours: 12
+dashboard_login_max_failures: 5
+dashboard_login_lockout_minutes: 15
+
+# --- DNS zone view (read-only) ---
+# Derived from the dhcp_dns role's vars; empty disables the DNS page
+# (e.g. when the dhcp_dns role is not applied).
+dashboard_dns_domain: "{{ dns_domain | default('') }}"
+dashboard_dns_reverse_zone: "{{ dns_reverse_zone | default('') }}"
+
+# --- Service health strip on the Overview page ---
+# Comma-separated systemd units checked with `systemctl is-active`
+# (unprivileged, read-only). Units that don't exist show as unknown.
+dashboard_services: "bind9,kea-dhcp4-server,nftables,chrony,ssh,wg-quick@{{ wireguard_interface | default('wg0') }}"
+
+# --- DHCP lease-history sampler ---
+# Active lease count persisted to SQLite every N minutes, kept for N days.
+dashboard_lease_sample_minutes: 5
+dashboard_lease_history_days: 7
+
+# --- Housekeeping ---
+# The sampler loop also purges expired sessions/challenges and prunes the
+# audit log past this many days (0 keeps the audit log forever).
+dashboard_audit_retention_days: 365
+
+# --- TLS (private LAN CA, generated on the router) ---
+dashboard_ca_days: 3650
+dashboard_cert_days: 825
+
+# --- Security headers ---
+dashboard_hsts_max_age: 31536000

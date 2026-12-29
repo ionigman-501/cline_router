@@ -1,0 +1,12 @@
+---
+- name: Generate TLS certificates (private LAN CA + server cert)
+  ansible.builtin.import_tasks: certificates.yml
+  tags: [dashboard, dashboard-certs]
+
+- name: Deploy the RouterDash application
+  ansible.builtin.import_tasks: app.yml
+  tags: [dashboard, dashboard-app]
+
+- name: Configure and start the routerdash service
+  ansible.builtin.import_tasks: service.yml
+  tags: [dashboard, dashboard-service]

@@ -1,0 +1,99 @@
+---
+# Private LAN certificate authority + server certificate, generated on the
+# router with openssl. The CA never leaves the box; export ca.crt and install
+# it into your clients' trust stores to get green-padlock HTTPS on the LAN.
+#
+# Rotation: delete /etc/routerdash/certs/server.{key,crt} (and server.csr)
+# and re-run the role. To rotate the CA itself, remove ca.* as well — all
+# clients must then re-trust the new ca.crt.
+
+- name: Create certificate directory
+  ansible.builtin.file:
+    path: "{{ dashboard_config_dir }}/certs"
+    state: directory
+    owner: root
+    group: "{{ dashboard_user }}"
+    mode: "0750"
+
+- name: Template OpenSSL server certificate config (SANs)
+  ansible.builtin.template:
+    src: openssl-server.cnf.j2
+    dest: "{{ dashboard_config_dir }}/certs/server.cnf"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Generate CA private key
+  ansible.builtin.command:
+    cmd: openssl genrsa -out ca.key 4096
+    chdir: "{{ dashboard_config_dir }}/certs"
+    creates: "{{ dashboard_config_dir }}/certs/ca.key"
+
+- name: Generate self-signed CA certificate
+  ansible.builtin.command:
+    cmd: >-
+      openssl req -x509 -new -sha256
+      -key ca.key -days {{ dashboard_ca_days }}
+      -subj "/O={{ dns_domain }} RouterDash/CN=RouterDash LAN CA"
+      -out ca.crt
+    chdir: "{{ dashboard_config_dir }}/certs"
+    creates: "{{ dashboard_config_dir }}/certs/ca.crt"
+
+- name: Generate server private key
+  ansible.builtin.command:
+    cmd: openssl genrsa -out server.key 2048
+    chdir: "{{ dashboard_config_dir }}/certs"
+    creates: "{{ dashboard_config_dir }}/certs/server.key"
+
+- name: Generate server CSR
+  ansible.builtin.command:
+    cmd: openssl req -new -key server.key -config server.cnf -out server.csr
+    chdir: "{{ dashboard_config_dir }}/certs"
+    creates: "{{ dashboard_config_dir }}/certs/server.crt"
+
+- name: Sign server certificate with the LAN CA
+  ansible.builtin.command:
+    cmd: >-
+      openssl x509 -req -in server.csr -sha256
+      -CA ca.crt -CAkey ca.key -CAcreateserial
+      -days {{ dashboard_cert_days }}
+      -extfile server.cnf -extensions v3_req
+      -out server.crt
+    chdir: "{{ dashboard_config_dir }}/certs"
+    creates: "{{ dashboard_config_dir }}/certs/server.crt"
+
+- name: Remove server CSR (no longer needed)
+  ansible.builtin.file:
+    path: "{{ dashboard_config_dir }}/certs/server.csr"
+    state: absent
+
+- name: Lock down CA key (root only)
+  ansible.builtin.file:
+    path: "{{ dashboard_config_dir }}/certs/ca.key"
+    owner: root
+    group: root
+    mode: "0600"
+  # The openssl commands above are skipped in check mode, so on a first
+  # --check run the files do not exist yet and the file module would fail.
+  when: not ansible_check_mode
+
+- name: Make server key/cert readable by the service user
+  ansible.builtin.file:
+    path: "{{ dashboard_config_dir }}/certs/{{ item }}"
+    owner: root
+    group: "{{ dashboard_user }}"
+    mode: "0640"
+  loop:
+    - server.key
+    - server.crt
+    - ca.crt
+  when: not ansible_check_mode
+
+- name: Show CA certificate trust hint
+  ansible.builtin.debug:
+    msg: >-
+      Install {{ dashboard_config_dir }}/certs/ca.crt into your client
+      trust stores, then browse to
+      https://{{ dashboard_hostname }}:{{ dashboard_port }}/
+      (or https://{{ lan_ip }}:{{ dashboard_port }}/).
+  changed_when: false

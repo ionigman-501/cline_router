@@ -1,0 +1,112 @@
+---
+# Deploys the application from roles/dashboard/app/ (backend source) and
+# roles/dashboard/files/www/ (pre-built SPA — run app/build.sh on the
+# control node first). The router itself never needs Node.js.
+
+- name: Install runtime packages
+  ansible.builtin.apt:
+    name:
+      - python3
+      - python3-venv
+      - python3-pip
+      - openssl
+      - sudo
+    state: present
+
+- name: Create routerdash system group
+  ansible.builtin.group:
+    name: "{{ dashboard_user }}"
+    system: true
+
+- name: Create routerdash system user
+  ansible.builtin.user:
+    name: "{{ dashboard_user }}"
+    group: "{{ dashboard_user }}"
+    system: true
+    home: "{{ dashboard_data_dir }}"
+    shell: /usr/sbin/nologin
+    create_home: false
+
+- name: Create application directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { path: "{{ dashboard_app_dir }}", owner: root, group: root, mode: "0755" }
+    - { path: "{{ dashboard_data_dir }}", owner: "{{ dashboard_user }}", group: "{{ dashboard_user }}", mode: "0700" }
+    - { path: "{{ dashboard_config_dir }}", owner: root, group: "{{ dashboard_user }}", mode: "0750" }
+
+- name: Deploy backend application code
+  ansible.builtin.copy:
+    src: app/backend/
+    dest: "{{ dashboard_app_dir }}/app/"
+    owner: root
+    group: root
+    mode: "0644"
+    directory_mode: "0755"
+  notify: Reload systemd and restart routerdash
+
+- name: Create Python virtualenv
+  ansible.builtin.command:
+    cmd: python3 -m venv {{ dashboard_app_dir }}/venv
+    creates: "{{ dashboard_app_dir }}/venv/bin/python"
+
+- name: Install Python dependencies into the virtualenv
+  ansible.builtin.pip:
+    requirements: "{{ dashboard_app_dir }}/app/requirements.txt"
+    virtualenv: "{{ dashboard_app_dir }}/venv"
+  notify: Reload systemd and restart routerdash
+
+- name: Check that the SPA has been built on the control node
+  ansible.builtin.stat:
+    path: "{{ role_path }}/files/www/index.html"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  register: dashboard_www_build
+
+- name: Fail with build instructions if the SPA is missing
+  ansible.builtin.fail:
+    msg: >-
+      roles/dashboard/files/www/ not found. Build the frontend first:
+      run roles/dashboard/app/build.sh on a machine with Node.js >= 20.
+  when: not dashboard_www_build.stat.exists
+
+- name: Deploy frontend build
+  ansible.builtin.copy:
+    src: files/www/
+    dest: "{{ dashboard_app_dir }}/www/"
+    owner: root
+    group: root
+    mode: "0644"
+    directory_mode: "0755"
+
+- name: Generate application secret key (TOTP secret encryption, once)
+  ansible.builtin.command:
+    cmd: >-
+      {{ dashboard_app_dir }}/venv/bin/python -c
+      'from cryptography.fernet import Fernet; import pathlib;
+      pathlib.Path("{{ dashboard_config_dir }}/secret_key").write_text(Fernet.generate_key().decode())'
+    creates: "{{ dashboard_config_dir }}/secret_key"
+
+- name: Lock down the secret key
+  ansible.builtin.file:
+    path: "{{ dashboard_config_dir }}/secret_key"
+    owner: root
+    group: "{{ dashboard_user }}"
+    mode: "0640"
+  # Skipped in check mode: the generating command above does not run there,
+  # so on a first --check run the file does not exist yet.
+  when: not ansible_check_mode
+
+- name: Deploy restricted sudoers rule (firewall/DHCP tools only)
+  ansible.builtin.template:
+    src: sudoers_routerdash.j2
+    dest: /etc/sudoers.d/routerdash
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "visudo -cf %s"

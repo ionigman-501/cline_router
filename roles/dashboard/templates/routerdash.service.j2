@@ -1,0 +1,48 @@
+# Managed by Ansible (dashboard role) — RouterDash LAN dashboard.
+[Unit]
+Description=RouterDash LAN dashboard (FastAPI + Mantine SPA)
+Documentation=https://{{ dashboard_hostname }}:{{ dashboard_port }}/
+After=network-online.target
+Wants=network-online.target
+# Binding to the LAN address can fail transiently at boot while the
+# interface is still coming up — never stop retrying.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={{ dashboard_user }}
+Group={{ dashboard_user }}
+WorkingDirectory={{ dashboard_app_dir }}/app
+EnvironmentFile={{ dashboard_config_dir }}/routerdash.env
+ExecStart={{ dashboard_app_dir }}/venv/bin/python -m uvicorn routerdash.main:app \
+    --host {{ dashboard_bind_address }} \
+    --port {{ dashboard_port }} \
+    --ssl-keyfile {{ dashboard_config_dir }}/certs/server.key \
+    --ssl-certfile {{ dashboard_config_dir }}/certs/server.crt
+Restart=on-failure
+RestartSec=3
+
+# --- Hardening ---
+# ProtectSystem=full (not strict): the restricted sudo tools wrapped by the
+# app (wan_block, port_forward, dhcp-leases) must be able to write their
+# state files under /etc. /usr and /boot stay read-only.
+# NoNewPrivileges must stay OFF: the app invokes those tools via narrow
+# sudoers rules (/etc/sudoers.d/routerdash); setuid is blocked otherwise.
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ dashboard_data_dir }}
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

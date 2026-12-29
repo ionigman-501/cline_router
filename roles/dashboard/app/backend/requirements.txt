@@ -1,0 +1,10 @@
+# RouterDash backend runtime dependencies (installed into the venv on the
+# router by the dashboard role). All have x86_64 manylinux wheels.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+argon2-cffi>=23.1,<26
+pyotp>=2.9,<3
+segno>=1.6,<2
+cryptography>=42,<47
+webauthn>=2.8,<3
+cbor2>=5.6,<6

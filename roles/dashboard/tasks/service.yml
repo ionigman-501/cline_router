@@ -1,0 +1,27 @@
+---
+- name: Deploy routerdash environment file
+  ansible.builtin.template:
+    src: routerdash.env.j2
+    dest: "{{ dashboard_config_dir }}/routerdash.env"
+    owner: root
+    group: "{{ dashboard_user }}"
+    mode: "0640"
+  notify: Reload systemd and restart routerdash
+
+- name: Deploy routerdash systemd unit
+  ansible.builtin.template:
+    src: routerdash.service.j2
+    dest: /etc/systemd/system/routerdash.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd and restart routerdash
+
+- name: Enable and start routerdash
+  ansible.builtin.service:
+    name: routerdash
+    state: started
+    enabled: true
+  # On a first --check run the unit file has not been written (templates
+  # only preview), and the service module fails on unknown units.
+  when: not ansible_check_mode
