@@ -6,12 +6,18 @@ TCP and UDP. Forwards are persisted in /etc/port_forward.conf and
 re-applied at boot by port_forward.service.
 
 Implemented as a dedicated nftables table 'inet port_forward' with:
-  - a prerouting chain (priority -100) doing the DNAT on the WAN if,
-  - a forward chain (priority -300) accepting the DNAT'd traffic, since
-    the main filter forward chain is policy drop,
-  - a postrouting chain (priority 100) masquerading DNAT'd traffic back
-    out the LAN interface (NAT reflection), so LAN clients can reach the
-    service via the WAN address too.
+  - a prerouting chain (priority -150, distinct from the managed nat
+    table's -100 so evaluation order is deterministic) doing the DNAT on
+    the WAN interface, plus a NAT-reflection DNAT for LAN clients whose
+    destination is one of the router's own addresses ('fib daddr type
+    local', which also covers a dynamic WAN IP),
+  - a forward chain (priority -300) accepting DNAT'd traffic headed out
+    the LAN interface, since the main filter forward chain is policy drop
+    (covers both the WAN inbound path and the LAN reflection hairpin),
+  - a postrouting chain (priority 110, distinct from the managed nat
+    table's 100) masquerading DNAT'd traffic out the LAN interface,
+    completing NAT reflection so LAN clients can reach the service via
+    the router's WAN address too.
 
 Replies/established traffic is handled by the main firewall's
 'ct state established,related accept' rules.
@@ -47,9 +53,10 @@ DEFAULTS_FILE = "/etc/default/port_forward"
 STATE_FILE = "/etc/port_forward.conf"
 TABLE_FAMILY = "inet"
 TABLE_NAME = "port_forward"
-NAT_PRIORITY = -100     # same hook/priority as the managed nat table
+NAT_PRIORITY = -150     # distinct from the managed nat table (-100) so
+                        # evaluation order between the two is deterministic
 FORWARD_PRIORITY = -300  # before the main filter table (priority 0)
-POSTROUTING_PRIORITY = 100
+POSTROUTING_PRIORITY = 110  # distinct from the managed nat table (100)
 IFACE_RE = re.compile(r"^[A-Za-z0-9._@-]{1,15}$")
 NOTE_RE = re.compile(r"[\r\n]")
 
@@ -215,14 +222,23 @@ def build_table_script(wan_if, lan_if, forwards):
                 f'        iifname "{wan_if}" {proto} dport {fwd_port} '
                 f"counter dnat ip to {target_ip}:{target_port}"
             )
+            # NAT reflection: LAN clients whose destination is one of the
+            # router's own addresses (e.g. the dynamic WAN IP) get DNAT'd
+            # to the same target, so they can use the WAN address too.
+            lines.append(
+                f'        iifname "{lan_if}" fib daddr type local '
+                f"{proto} dport {fwd_port} "
+                f"counter dnat ip to {target_ip}:{target_port}"
+            )
     lines += [
         "    }",
         "    chain forward_allow {",
         f"        type filter hook forward priority {FORWARD_PRIORITY}; "
         "policy accept;",
-        "        # let DNAT'd inbound traffic through the drop-default",
-        "        # main forward chain (replies ride established,related)",
-        "        ct status dnat counter accept",
+        "        # let DNAT'd traffic through the drop-default main forward",
+        "        # chain, scoped to LAN egress (covers WAN inbound and the",
+        "        # LAN reflection hairpin; replies ride established,related)",
+        f'        oifname "{lan_if}" ct status dnat counter accept',
         "    }",
         "    chain postrouting_reflect {",
         f"        type nat hook postrouting priority "

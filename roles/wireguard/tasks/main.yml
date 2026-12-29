@@ -38,19 +38,19 @@
     - name: Read private key for the wg0 config
       ansible.builtin.slurp:
         src: /etc/wireguard/private.key
-      register: wg_privkey_file
+      register: wireguard_privkey_file
       failed_when: false
       no_log: true
 
     - name: Set WireGuard private key fact
       ansible.builtin.set_fact:
-        wg_private_key: "{{ wg_privkey_file.content | default('', true) | b64decode | trim }}"
+        wireguard_server_private_key: "{{ wireguard_privkey_file.content | default('', true) | b64decode | trim }}"
       no_log: true
 
     - name: Read server public key (for client configs)
       ansible.builtin.slurp:
         src: /etc/wireguard/public.key
-      register: wg_pubkey_file
+      register: wireguard_pubkey_file
       failed_when: false
       changed_when: false
 
@@ -58,9 +58,9 @@
       ansible.builtin.debug:
         msg: >-
           WireGuard server public key:
-          {{ wg_pubkey_file.content | b64decode | trim }}
+          {{ wireguard_pubkey_file.content | b64decode | trim }}
           — use this in your client configs.
-      when: wg_pubkey_file.content is defined
+      when: wireguard_pubkey_file.content is defined
 
     - name: Deploy wg0 interface config
       ansible.builtin.template:

@@ -8,8 +8,3 @@
   ansible.builtin.service:
     name: kea-dhcp4-server
     state: restarted
-
-- name: Restart systemd-resolved
-  ansible.builtin.service:
-    name: systemd-resolved
-    state: restarted

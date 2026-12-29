@@ -6,6 +6,10 @@
 # --- Network interfaces (Intel X550-T2, ixgbe driver) ---
 # On Debian 13 predictable names are typically enp2s0f0 / enp2s0f1 for the
 # X550-T2 (PCI slot 2). Run `ip link` on the box to confirm before applying.
+# *_mac pin the hardware address via `hwaddress ether` in
+# /etc/network/interfaces (belt & braces against port-name drift); leave
+# empty to skip pinning. Verify with `ip link` — a wrong MAC here breaks
+# the interface.
 wan_interface: enp2s0f0
 lan_interface: enp2s0f1
 wan_mac: a0:36:9f:e8:7d:1c
@@ -23,7 +27,6 @@ wan_method: dhcp
 # --- LAN settings ---
 lan_address: 192.168.1.1/24
 lan_ip: 192.168.1.1
-lan_netmask: 255.255.255.0
 lan_network: 192.168.1.0/24
 lan_broadcast: 192.168.1.255
 
@@ -94,10 +97,13 @@ wireguard_network: 10.44.0.0/24
 # value empty here.
 wireguard_private_key: ""
 wireguard_peers: []
+# Peer fields: name (comment), public_key (required), allowed_ips
+# (required — this is what routes to the peer; there is no separate
+# per-peer address in a WireGuard server config), preshared_key
+# (optional, keep in vault).
 #  wireguard_peers:
 #    - name: laptop
 #      public_key: "PEER_PUBLIC_KEY"
-#      address: 10.44.0.2/32
 #      allowed_ips: "10.44.0.2/32"
 
 # --- APT / unattended upgrades ---
@@ -114,5 +120,6 @@ apt_packages_common:
   - dnsutils
   - git
   - python3
+  - chrony                     # accurate clock: logs, DNSSEC, DHCP leases
   - unattended-upgrades
   - apt-listchanges

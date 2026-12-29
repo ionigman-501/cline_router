@@ -255,7 +255,7 @@ def build_table_script(iface, entries):
     return script
 
 
-def rebuild_table(iface): # had '2>/dev/null' before the ';' at the end of the delete table thing.
+def rebuild_table(iface):
     """Atomically rebuild the table from the state file. Returns entries."""
     entries = load_state()
     script = (

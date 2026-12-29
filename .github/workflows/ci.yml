@@ -1,0 +1,39 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-and-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tooling
+        run: pip install ansible-core ansible-lint
+
+      - name: Install collections
+        run: ansible-galaxy collection install -r requirements.yml
+
+      - name: ansible-lint
+        run: ansible-lint
+
+      - name: Playbook syntax check
+        run: ansible-playbook -i inventory/hosts.yml site.yml --syntax-check
+
+      - name: Compile embedded Python tools
+        run: >-
+          python -m py_compile
+          roles/firewall/files/port_forward
+          roles/firewall/files/protective_shell
+          roles/firewall/files/wan_block
+          roles/dhcp_dns/files/dhcp-leases

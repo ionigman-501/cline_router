@@ -1,10 +1,5 @@
 # cline_router — Ansible-managed Debian router
 
-* To Do:
-- netflows and telegraf
-
-
-
 Configuration management for a home router built on a **Lenovo ThinkCentre M920x**
 (i5-9600T, 64GB RAM, 1TB SSD) with an **Intel X550-T2** dual-port 10GbE NIC,
 running **Debian 13 (Trixie)**.
@@ -13,7 +8,7 @@ running **Debian 13 (Trixie)**.
 
 | Role | Purpose |
 |---|---|
-| `common` | Base packages, sysctls (IP forwarding, BBR, syncookies), unattended-upgrades, hardened `sshd_config` |
+| `common` | Base packages (incl. `chrony`), sysctls in `/etc/sysctl.d/99-router.conf` (IP forwarding, BBR, syncookies), unattended-upgrades (no auto-reboot), hardened `sshd_config` |
 | `network` | `/etc/network/interfaces` — WAN (DHCP or static) + LAN on the X550 ports |
 | `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH (LAN/WireGuard/`ssh_allowed_source_nets` only, never WAN), drop logging |
 | `dhcp_dns` | `bind9` + `kea-dhcp4-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
@@ -213,18 +208,21 @@ How it works:
 - Forwards are kept in `/etc/port_forward.conf` (created once by Ansible,
   then managed only by the tool — playbook runs never clobber it) and
   re-applied at every boot by `port_forward.service` (oneshot, after
-  `nftables.service`).
+  `nftables.service`), and after every playbook-triggered `nftables`
+  restart (handler chain in the firewall role).
 - Every change atomically rebuilds a dedicated `inet port_forward`
   nftables table (validated with `nft -c -f` before applying):
-  - `prerouting` chain (priority -100): `iifname <WAN> tcp/udp dport N
-    counter dnat to IP:PORT`
-  - `forward` chain (priority -300): accepts `ct status dnat` traffic,
-    which the drop-default main forward chain would otherwise discard
-    (reply/established traffic rides the main table's
-    `ct state established,related accept`)
-  - `postrouting` chain (priority 100): masquerades DNAT'd traffic out
-    the LAN interface (**NAT reflection**), so LAN clients can reach the
-    service via the router's WAN address too
+  - `prerouting` chain (priority -150, distinct from the managed nat
+    table's -100): `iifname <WAN> tcp/udp dport N counter dnat to
+    IP:PORT`, plus a NAT-reflection DNAT for LAN clients targeting any of
+    the router's own addresses (`iifname <LAN> fib daddr type local ...`)
+  - `forward` chain (priority -300): accepts DNAT'd traffic out the LAN
+    interface (`oifname <LAN> ct status dnat`), which the drop-default
+    main forward chain would otherwise discard (reply/established traffic
+    rides the main table's `ct state established,related accept`)
+  - `postrouting` chain (priority 110): masquerades DNAT'd traffic out
+    the LAN interface, completing **NAT reflection** so LAN clients can
+    reach the service via the router's WAN address too
 - The forward port is the key — one forward per WAN port; `add` refuses
   to clobber an existing one (delete it first). Interfaces come from
   `/etc/default/port_forward` (`WAN_IF`/`LAN_IF`, overridable per
@@ -236,12 +234,12 @@ How it works:
 
 
 1. On your client: `wg genkey | tee client.key | wg pubkey > client.pub`
-2. Add to `group_vars/routers.yml`:
+2. Add to `group_vars/routers.yml` (there is no per-peer `address` —
+   `allowed_ips` is what routes to the peer):
    ```yaml
    wireguard_peers:
      - name: laptop
        public_key: "<client.pub contents>"
-       address: 10.44.0.2/32
        allowed_ips: "10.44.0.2/32"
    ```
 3. `ansible-playbook site.yml --tags wireguard`

@@ -54,7 +54,7 @@
 {%     set _ = ns.reservations.append({"hw-address": host.mac, "ip-address": host.ip, "hostname": host.name}) %}
 {%   endif %}
 {% endfor %}
-{% for host in kea_runtime_reservations | default([]) %}
+{% for host in dhcp_dns_kea_runtime_reservations | default([]) %}
 {%   if host.ip not in ns.seen_ips and host.mac not in ns.seen_macs %}
 {%     set _ = ns.seen_ips.append(host.ip) %}
 {%     set _ = ns.seen_macs.append(host.mac) %}

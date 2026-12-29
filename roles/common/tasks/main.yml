@@ -14,6 +14,7 @@
     name: "{{ item.key }}"
     value: "{{ item.value }}"
     sysctl_set: true
+    sysctl_file: /etc/sysctl.d/99-router.conf
     state: present
     reload: true
   loop: "{{ base_sysctls | dict2items }}"
@@ -38,6 +39,21 @@
       APT::Periodic::Update-Package-Lists "1";
       APT::Periodic::Unattended-Upgrade "1";
       APT::Periodic::AutocleanInterval "7";
+
+# Local overrides layered on top of the distro's 50unattended-upgrades
+# (which already restricts to Debian-Security origins). A router reboot
+# is disruptive: keep Automatic-Reboot false and reboot deliberately, or
+# set it to "true" with Automatic-Reboot-Time if that is acceptable.
+- name: Configure unattended-upgrades local overrides
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-local
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      // Managed by Ansible - applied after 50unattended-upgrades
+      Unattended-Upgrade::Automatic-Reboot "false";
+      Unattended-Upgrade::Remove-Unused-Dependencies "true";
 
 - name: Set /etc/issue banner
   ansible.builtin.copy:

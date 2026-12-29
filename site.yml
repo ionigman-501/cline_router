@@ -13,6 +13,6 @@
     - role: firewall
       tags: [firewall]
     - role: dhcp_dns
-      tags: [dhcp, dns, bind, dhcpd]
+      tags: [dhcp, dns, bind, kea]
     - role: wireguard
       tags: [wireguard, vpn]
