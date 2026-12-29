@@ -88,6 +88,10 @@ wireguard_network: 10.44.0.0/24
 # Generate the private key on the router and paste the public key here,
 # or leave wireguard_private_key empty to have the playbook generate a keypair
 # on first run. The server public key is printed on every run for client configs.
+# SECURITY: never put a real wireguard_private_key (or a peer preshared_key)
+# in this plaintext file — keep secrets in an ansible-vault-encrypted file
+# (e.g. group_vars/routers_vault.yml, matched by .gitignore) and leave the
+# value empty here.
 wireguard_private_key: ""
 wireguard_peers: []
 #  wireguard_peers:

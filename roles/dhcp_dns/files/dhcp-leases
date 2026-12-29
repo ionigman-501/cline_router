@@ -9,8 +9,14 @@ the unprivileged '_kea' user - never as root:
 Running as root rewrites /etc/kea/kea-dhcp4.conf and the lease CSV as
 root-owned files that kea-dhcp4-server (which runs as _kea) can no longer
 read or write, so the service crashes on its next start. Service restarts
-go through 'sudo -n systemctl' (restricted rule deployed by the Ansible
-dhcp_dns role at /etc/sudoers.d/dhcp-leases).
+(reservations only) go through 'sudo -n systemctl' (restricted rule
+deployed by the Ansible dhcp_dns role at /etc/sudoers.d/dhcp-leases).
+
+Lease expiry is applied LIVE through the Kea control socket
+(/run/kea/kea4-ctrl-socket, 'lease4-del') — no CSV rewrite, no backup, no
+restart, and no race with the running server. Reservation changes still
+rewrite kea-dhcp4.conf (validated with 'kea-dhcp4 -t') and restart the
+service.
 
 Migrated from isc-dhcp-server to Kea:
   * Leases live in the memfile CSV (/var/lib/kea/kea-leases4.csv).
@@ -25,7 +31,7 @@ Migrated from isc-dhcp-server to Kea:
 
 Usage:
   dhcp-leases --list [FILTER]                  list leases (filter: subnet, IP, MAC or hostname substring)
-  dhcp-leases --expire TARGET                  expire a lease by IP or MAC
+  dhcp-leases --expire TARGET                  delete an active lease by IP or MAC (live, via control socket)
   dhcp-leases --reserve IP MAC [NAME]          reserve a fixed IP for a MAC address
   dhcp-leases --unreserve TARGET               remove a reservation by IP, MAC or name
   dhcp-leases --show-reservations              list configured reservations
@@ -47,6 +53,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -57,6 +64,7 @@ LEASES_FILE = "/var/lib/kea/kea-leases4.csv"
 CONFIG_FILE = "/etc/kea/kea-dhcp4.conf"
 RESERVATIONS_FILE = "/etc/kea/kea-reservations.json"
 STATIC_HOSTS_FILE = "/etc/kea/kea-static-hosts.json"
+CONTROL_SOCKET_DEFAULT = "/run/kea/kea4-ctrl-socket"
 SERVICE = "kea-dhcp4-server"
 KEA_USER = "_kea"
 KEA_DHCP4 = shutil.which("kea-dhcp4") or "/usr/sbin/kea-dhcp4"
@@ -160,12 +168,45 @@ def atomic_write(path, content, mode=0o644):
         raise
 
 
-def backup_file(path):
-    """Timestamped backup next to the original. Returns the backup path."""
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    backup = f"{path}.bak-{stamp}"
-    shutil.copy2(path, backup)
-    return backup
+def control_socket_path(config_path):
+    """Kea control socket path from kea-dhcp4.conf (fallback: default)."""
+    config = read_config(config_path)
+    sock_cfg = config.get("Dhcp4", {}).get("control-socket") or {}
+    return sock_cfg.get("socket-name") or CONTROL_SOCKET_DEFAULT
+
+
+def kea_command(socket_path, command, arguments=None):
+    """Send a JSON command to Kea's unix control socket; return the reply.
+
+    Kea accepts one command per connection and closes the socket after
+    replying, so the reply is read until EOF.
+    """
+    payload = {"command": command}
+    if arguments:
+        payload["arguments"] = arguments
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(10)
+    try:
+        sock.connect(socket_path)
+        sock.sendall(json.dumps(payload).encode())
+        chunks = []
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+    except OSError as exc:
+        die(
+            f"cannot reach the Kea control socket {socket_path}: {exc}\n"
+            f"is {SERVICE} running? (lease deletion is applied live, so it "
+            "needs the server up)"
+        )
+    finally:
+        sock.close()
+    try:
+        return json.loads(b"".join(chunks).decode())
+    except (ValueError, UnicodeDecodeError) as exc:
+        die(f"invalid reply from the Kea control socket: {exc}")
 
 
 def restart_service():
@@ -365,35 +406,31 @@ def cmd_expire(args):
         print("Nothing to do.")
         return
 
-    expire_ips = {m["ip"] for m in matches}
-
-    # Rewrite the CSV without the target's rows (keep the header)
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fieldnames=CSV_FIELDS, extrasaction="ignore")
-    writer.writeheader()
-    removed = 0
-    with open(args.leases_file, newline="") as fh:
-        for row in csv.DictReader(fh):
-            if row.get("address") in expire_ips:
-                removed += 1
-                continue
-            writer.writerow(row)
-
     if args.dry_run:
         print(
-            f"[dry-run] would remove {removed} lease row(s) and restart {SERVICE}"
+            f"[dry-run] would delete {len(active)} active lease(s) live via "
+            "the Kea control socket (lease4-del; no restart needed)"
         )
         return
 
-    backup = backup_file(args.leases_file)
-    print(f"Backup of lease file: {backup}")
-    atomic_write(args.leases_file, out.getvalue(), mode=0o644)
-    print(f"Removed {removed} lease row(s) from {args.leases_file}")
-
     if args.no_restart:
-        print(f"NOTE: --no-restart given; changes take effect on next {SERVICE} restart")
-    else:
-        restart_service()
+        print(
+            "NOTE: --no-restart has no effect here; lease4-del is applied "
+            f"live by the running {SERVICE}."
+        )
+
+    # Live deletion through the control socket avoids racing the running
+    # server (it continuously rewrites the lease CSV from memory, so
+    # editing the file under it could be clobbered or resurrect leases).
+    sock_path = control_socket_path(args.config)
+    for lease in active:
+        reply = kea_command(sock_path, "lease4-del", {"ip-address": lease["ip"]})
+        if reply.get("result") != 0:
+            die(
+                f"Kea refused to delete the lease for {lease['ip']}: "
+                f"{reply.get('text', 'unknown error')}"
+            )
+        print(f"Deleted lease {lease['ip']} live (via {sock_path}).")
     print("Done. The client will be offered a new address on its next renewal.")
 
 # ------------------------------------------------------- Kea config handling
@@ -856,7 +893,11 @@ def build_parser():
         metavar="FILTER",
         help="list leases, optionally filtered by subnet (CIDR), IP, MAC or hostname",
     )
-    group.add_argument("--expire", metavar="TARGET", help="expire a lease by IP or MAC")
+    group.add_argument(
+        "--expire",
+        metavar="TARGET",
+        help="delete an active lease by IP or MAC (live, via the Kea control socket)",
+    )
     group.add_argument(
         "--reserve",
         nargs="+",

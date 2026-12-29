@@ -99,9 +99,10 @@ dhcp-leases --list 192.168.1.0/24      # filter by subnet (CIDR)
 dhcp-leases --list printer             # ...or by IP / MAC / hostname substring
 dhcp-leases --list --all               # include declined/released/expired leases
 
-dhcp-leases --expire 192.168.1.105     # expire a lease by IP
-dhcp-leases --expire aa:bb:cc:dd:ee:ff # ...or by MAC (backs up the lease CSV,
-                                       #    restarts kea-dhcp4-server)
+dhcp-leases --expire 192.168.1.105     # delete a lease by IP (live, via
+                                       #    the Kea control socket — no CSV
+                                       #    rewrite, no restart)
+dhcp-leases --expire aa:bb:cc:dd:ee:ff # ...or by MAC
 
 dhcp-leases --reserve 192.168.1.50 aa:bb:cc:dd:ee:ff printer
 dhcp-leases --show-reservations
@@ -114,11 +115,13 @@ Notes:
   into `/etc/kea/kea-dhcp4.conf` on every change — they survive
   `ansible-playbook` runs. For permanent, declarative hosts prefer
   `dhcp_static_hosts` in `group_vars/routers.yml`.
-- Every change validates the config with `kea-dhcp4 -t` and restarts
+- Reservation changes validate the config with `kea-dhcp4 -t` and restart
   `kea-dhcp4-server` (via a restricted passwordless sudo rule for `_kea`
-  in `/etc/sudoers.d/dhcp-leases`), then checks it came back up. Use
+  in `/etc/sudoers.d/dhcp-leases`), then check it came back up. Use
   `--dry-run` to preview and `--no-restart` to defer the restart.
-- Lease files are backed up as `kea-leases4.csv.bak-<timestamp>`.
+- `--expire` needs the running server: it sends `lease4-del` to the Kea
+  control socket (`/run/kea/kea4-ctrl-socket`, directory owned `_kea`
+  0750) so deletions are applied live without racing the lease CSV.
 - On first run after migration, `dhcp-leases` auto-imports any host
   reservations from the old ISC `dhcpd.conf` / `dhcpd.reservations` and
   seeds active leases from `/var/lib/dhcp/dhcpd.leases` (seeding is

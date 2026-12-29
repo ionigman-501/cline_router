@@ -7,7 +7,9 @@
       "interfaces": [ "{{ lan_interface }}" ]
     },
 
-    // Control socket for kea-shell / commands (unix, root only)
+    // Control socket for kea-shell / dhcp-leases lease commands.
+    // /run/kea is 0750 _kea:_kea (Ansible dhcp_dns role), so only _kea
+    // and root can reach it.
     "control-socket": {
       "socket-type": "unix",
       "socket-name": "/run/kea/kea4-ctrl-socket"

@@ -87,9 +87,32 @@
     - /var/log/kea
     - /var/lib/kea
 
+# The control socket (/run/kea/kea4-ctrl-socket, used by dhcp-leases for
+# live lease deletion) lives on tmpfs: create it now and re-create it at
+# every boot via tmpfiles.d. Mode 0750 _kea means only _kea (dhcp-leases)
+# and root (kea-shell) can reach the socket.
+- name: Ensure /run/kea exists now (control socket directory)
+  ansible.builtin.file:
+    path: /run/kea
+    state: directory
+    owner: _kea
+    group: _kea
+    mode: "0750"
+
+- name: Ensure /run/kea is re-created at boot
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/kea-run.conf
+    content: "d /run/kea 0750 _kea _kea -\n"
+    owner: root
+    group: root
+    mode: "0644"
+
 # dhcp-leases runs as _kea and rewrites files in /etc/kea atomically
 # (temp file + rename in the same directory), so _kea needs write access
 # to the directory itself.
+# TRUST BOUNDARY: anything that can act as _kea can rewrite the Kea config
+# (accepted for this single-admin router). The sudoers rule deployed below
+# is deliberately narrow: restart/is-active of kea-dhcp4-server only.
 - name: Make /etc/kea group-writable for _kea (dhcp-leases atomic rewrites)
   ansible.builtin.file:
     path: /etc/kea

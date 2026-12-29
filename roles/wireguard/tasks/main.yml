@@ -21,6 +21,7 @@
         group: root
         mode: "0600"
       when: wireguard_private_key | length > 0
+      no_log: true
 
     - name: Set permissions on the private key
       ansible.builtin.file:
