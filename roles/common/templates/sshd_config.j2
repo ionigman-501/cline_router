@@ -2,7 +2,6 @@
 Include /etc/ssh/sshd_config.d/*.conf
 
 Port {{ ssh_port }}
-Protocol 2
 AddressFamily any
 ListenAddress 0.0.0.0
 
@@ -15,6 +14,11 @@ PasswordAuthentication {{ 'yes' if ssh_password_authentication else 'no' }}
 PubkeyAuthentication yes
 KbdInteractiveAuthentication no
 UsePAM yes
+{% if ssh_allow_users | default([]) %}
+
+# Restrict logins to these users only (include the Ansible management user!)
+AllowUsers {{ ssh_allow_users | join(' ') }}
+{% endif %}
 
 MaxAuthTries 3
 LoginGraceTime 30

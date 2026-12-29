@@ -24,7 +24,18 @@ table inet filter {
         ip6 nexthdr icmpv6 accept
 
         # SSH
+{% if ssh_wan_exposed | default(false) | bool %}
         tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
+{% else %}
+        # LAN, WireGuard and explicit management source nets only — never WAN
+        iif $LAN_IF tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
+{% if wireguard_enabled | bool %}
+        iif {{ wireguard_interface }} tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
+{% endif %}
+{% for net in ssh_allowed_source_nets | default([]) %}
+        ip saddr {{ net }} tcp dport {{ ssh_port }} ct state new limit rate 10/minute accept
+{% endfor %}
+{% endif %}
 
         # DHCP server (kea-dhcp4-server binds udp/67 on LAN)
         iif $LAN_IF udp dport 67 accept

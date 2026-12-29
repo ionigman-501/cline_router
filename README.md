@@ -15,7 +15,7 @@ running **Debian 13 (Trixie)**.
 |---|---|
 | `common` | Base packages, sysctls (IP forwarding, BBR, syncookies), unattended-upgrades, hardened `sshd_config` |
 | `network` | `/etc/network/interfaces` — WAN (DHCP or static) + LAN on the X550 ports |
-| `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH, drop logging |
+| `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH (LAN/WireGuard/`ssh_allowed_source_nets` only, never WAN), drop logging |
 | `dhcp_dns` | `bind9` + `kea-dhcp4-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
 | `wireguard` | Remote-access VPN on `wg0`, with auto-generated or supplied keys, and NAT for VPN clients |
 
@@ -63,6 +63,13 @@ ansible-playbook site.yml                  # apply
 > the interface being reconfigured, use a console/IPMI/physical session for the
 > first apply, or run with `--tags common` first and review the rendered
 > configs with `--check --diff`.
+>
+> **Lockout checks before the first apply:** SSH defaults to key-only
+> (`ssh_password_authentication: false`, `ssh_permit_root_login: "no"`) —
+> populate `ssh_authorized_keys` first. The firewall only accepts SSH from
+> the LAN, WireGuard, and `ssh_allowed_source_nets`; if you manage the box
+> from any other network, add its CIDR to `ssh_allowed_source_nets` in
+> `group_vars/routers.yml` or you will be cut off.
 
 ## Common workflows
 
