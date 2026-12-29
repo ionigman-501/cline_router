@@ -39,6 +39,14 @@
       APT::Periodic::Unattended-Upgrade "1";
       APT::Periodic::AutocleanInterval "7";
 
+- name: Set /etc/issue banner
+  ansible.builtin.copy:
+    dest: /etc/issue
+    owner: root
+    group: root
+    mode: "0644"
+    content: "Ibex Angora (trixie)\n"
+
 - name: Configure SSH daemon
   ansible.builtin.template:
     src: sshd_config.j2

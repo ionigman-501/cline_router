@@ -7,6 +7,7 @@ iface lo inet loopback
 # --- WAN (Intel X550 port 1) ---
 auto {{ wan_interface }}
 iface {{ wan_interface }} inet {{ 'dhcp' if wan_method == 'dhcp' else 'static' }}
+    pre-up /sbin/ethtool -s {{ wan_interface }} advertise 0x1800000001028 || true
 {% if wan_method != 'dhcp' %}
     address {{ wan_address }}
     gateway {{ wan_gateway }}
@@ -15,5 +16,6 @@ iface {{ wan_interface }} inet {{ 'dhcp' if wan_method == 'dhcp' else 'static' }
 # --- LAN (Intel X550 port 2) ---
 auto {{ lan_interface }}
 iface {{ lan_interface }} inet static
+    pre-up /sbin/ethtool -s {{ lan_interface }} advertise 0x1800000001028 || true
     address {{ lan_address }}
     broadcast {{ lan_broadcast }}

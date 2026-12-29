@@ -6,8 +6,10 @@
 # --- Network interfaces (Intel X550-T2, ixgbe driver) ---
 # On Debian 13 predictable names are typically enp2s0f0 / enp2s0f1 for the
 # X550-T2 (PCI slot 2). Run `ip link` on the box to confirm before applying.
-wan_interface: enp2s0
-lan_interface: eno1
+wan_interface: enp2s0f0
+lan_interface: enp2s0f1
+wan_mac: a0:36:9f:e8:7d:1c
+lan_mac: a0:36:9f:e8:7d:1d  
 
 # --- WAN settings ---
 # "dhcp" for typical ISP, or set a static config:
