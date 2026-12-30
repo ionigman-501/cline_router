@@ -1,19 +1,17 @@
-# cline_router — Ansible-managed Debian router
+# Ibex Scimitar — Debian GNU/Linux router managed by Ansible
 
-Configuration management for a home router built on a **Lenovo ThinkCentre M920x**
-(i5-9600T, 64GB RAM, 1TB SSD) with an **Intel X550-T2** dual-port 10GbE NIC,
-running **Debian 13 (Trixie)**.
+Configuration management for a standalone x86-64 router running Debian GNU/Linux Trixie
 
 ## What it configures
 
 | Role | Purpose |
 |---|---|
-| `common` | Base packages (incl. `chrony`), sysctls in `/etc/sysctl.d/99-router.conf` (IP forwarding, BBR, syncookies), unattended-upgrades (no auto-reboot), hardened `sshd_config` |
-| `network` | `/etc/network/interfaces` — WAN (DHCP or static) + LAN on the X550 ports |
-| `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH (LAN/WireGuard/`ssh_allowed_source_nets` only, never WAN), drop logging |
-| `dhcp_dns` | `bind9` + `kea-dhcp4-server` — authoritative DNS for the LAN domain (forward + reverse zones) and DHCP with static leases |
+| `common` | Base packages |
+| `network` | `/etc/network/interfaces` — WAN (DHCP or static) + LAN |
+| `firewall` | `nftables` — stateful drop-by-default filter, NAT/masquerade, rate-limited SSH, drop logging |
+| `dhcp_dns` | `bind9` + `kea-dhcp4-server` — authoritative DNS for the LAN domain and DHCP with static leases |
 | `wireguard` | Remote-access VPN on `wg0`, with auto-generated or supplied keys, and NAT for VPN clients |
-| `dashboard` | RouterDash — LAN-only HTTPS web dashboard (Mantine SPA + FastAPI, mandatory TOTP 2FA), fully self-contained in `roles/dashboard/` (see its README) |
+| `dashboard` | RouterDash — LAN-only HTTPS web dashboard, self-contained in `roles/dashboard/` (see its README) |
 
 ## Layout
 
@@ -28,8 +26,7 @@ roles/                 # common, network, firewall, dhcp_dns, wireguard
 
 ## Control-node setup
 
-Ansible doesn't run natively on Windows — use WSL2 (recommended), a Linux
-control box, or Git-Bash-with-Python at a pinch:
+Get ansible up and running on your control node first:
 
 ```bash
 # In WSL2 / Debian / Ubuntu
@@ -43,11 +40,13 @@ ansible-galaxy collection install -r requirements.yml
 ## Target-node bootstrap
 
 1. Install Debian 13 minimal (netinst, no desktop, SSH server enabled).
-2. Note the X550 interface names: `ip link` (typically `enp2s0f0` / `enp2s0f1`).
-3. Set `wan_interface` / `lan_interface` and the LAN IP scheme in
+2. Note the interface names: `ip link` (typically `enp2s0f0` / `eno1` / etc).
+3. Set `wan_interface` / `lan_interface` and the LAN IP and MAC scheme in
    `group_vars/routers.yml`.
-4. Point `ansible_host` in `inventory/hosts.yml` at the machine.
-5. First run:
+4. Point `ansible_host` in `inventory/hosts.yml` at the machine's IP address.
+5. create the `ansible_user` which you'll note in `inventory/hosts.yml`
+6. Make sure that the `ansible_user` can ssh to the target with publickey auth, and with passwordless sudo (see various ansible bootstrap guides for info)
+7. First run:
 
 ```bash
 ansible-playbook site.yml --check --diff   # dry run
