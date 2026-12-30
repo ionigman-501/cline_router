@@ -44,8 +44,9 @@ ansible-galaxy collection install -r requirements.yml
 3. Set `wan_interface` / `lan_interface` and the LAN IP and MAC scheme in
    `group_vars/routers.yml`.
 4. Point `ansible_host` in `inventory/hosts.yml` at the machine's IP address.
-5. create the `ansible_user` which you'll note in `inventory/hosts.yml`
-6. Make sure that the `ansible_user` can ssh to the target with publickey auth, and with passwordless sudo (see various ansible bootstrap guides for info)
+5. create the `ansible_user` which you'll note in `inventory/hosts.yml`.
+6. Make sure that the `ansible_user` can ssh to the target with publickey auth, and with passwordless sudo (see various ansible bootstrap guides for info).
+The default configuration is looking for `.ssh/ansible` as an identity file / private key as a hint.
 7. First run:
 
 ```bash

@@ -8,6 +8,7 @@ __pycache__/
 .venv/
 
 # Secrets — never commit keys or host-specific secrets
+.ssh/
 *.pem
 *.key
 wireguard_private_key*
