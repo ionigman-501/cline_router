@@ -1,6 +1,19 @@
+
+![Network diagram](images/mascot.png)
+
 # Ibex Scimitar — Debian GNU/Linux router managed by Ansible
 
 Configuration management for a standalone x86-64 router running Debian GNU/Linux Trixie
+
+
+
+
+
+
+
+
+
+
 
 ## What it configures
 
