@@ -16,12 +16,13 @@ Configuration management for a standalone x86-64 router running Debian GNU/Linux
 ## Layout
 
 ```
-ansible.cfg            # project defaults
-requirements.yml       # ansible-galaxy collections (ansible.posix, community.general)
-inventory/hosts.yml    # the router host
-group_vars/routers.yml # ALL tunables live here
-site.yml               # main playbook
-roles/                 # common, network, firewall, dhcp_dns, wireguard
+ansible.cfg                 # project defaults
+requirements.yml            # ansible-galaxy collections (ansible.posix, community.general)
+inventory/hosts.yml         # the router host
+group_vars/routers/         # main.yml (shared tunables, committed), vault.yml
+                            # (encrypted, git-ignored), vault.yml.example template
+site.yml                    # main playbook
+roles/                      # common, network, firewall, dhcp_dns, wireguard
 ```
 
 ## Control-node setup
@@ -37,12 +38,54 @@ sudo apt install ansible
 ansible-galaxy collection install -r requirements.yml
 ```
 
+## Vault setup (required, once per clone)
+
+Host-identifying values and secrets — interface names, MAC addresses, SSH
+users/allowed networks, WireGuard keys and peers — are **not** in the repo.
+They live in `group_vars/routers/vault.yml`, an `ansible-vault`-encrypted,
+git-ignored file. Without it the playbook fails with undefined-variable
+errors. Create it from the committed template:
+
+```bash
+cp group_vars/routers/vault.yml.example group_vars/routers/vault.yml
+$EDITOR group_vars/routers/vault.yml        # fill in your real values
+ansible-vault encrypt group_vars/routers/vault.yml
+```
+
+Vault password handling — pick one:
+
+```bash
+# A) password file (recommended for day-to-day use; .vault-pass is git-ignored)
+echo 'your-vault-password' > .vault-pass && chmod 600 .vault-pass
+export ANSIBLE_VAULT_PASSWORD_FILE=.vault-pass   # e.g. in ~/.bashrc
+
+# B) prompt on every command
+ansible-playbook site.yml --ask-vault-pass
+```
+
+With option A exported, every command below works unchanged. With option B,
+add `--ask-vault-pass` (or `--vault-password-file .vault-pass`) to every
+`ansible` / `ansible-playbook` invocation.
+
+Day-2 operations:
+
+```bash
+ansible-vault edit group_vars/routers/vault.yml    # edit in place
+ansible-vault view group_vars/routers/vault.yml    # read-only
+ansible-vault rekey group_vars/routers/vault.yml   # change the password
+```
+
+> **Never commit `vault.yml` — not even encrypted** (this repo is public).
+> Back up your vault password and the decrypted values somewhere safe: the
+> template documents the schema, but your actual values exist only in this
+> file.
+
 ## Target-node bootstrap
 
 1. Install Debian 13 minimal (netinst, no desktop, SSH server enabled).
 2. Note the interface names: `ip link` (typically `enp2s0f0` / `eno1` / etc).
-3. Set `wan_interface` / `lan_interface` and the LAN IP and MAC scheme in
-   `group_vars/routers.yml`.
+3. Set the LAN IP scheme in `group_vars/routers/main.yml`, and the interface
+   names / MAC addresses in the vault (`group_vars/routers/vault.yml`).
 4. Point `ansible_host` in `inventory/hosts.yml` at the machine's IP address.
 5. create the `ansible_user` which you'll note in `inventory/hosts.yml`.
 6. Make sure that the `ansible_user` can ssh to the target with publickey auth, and with passwordless sudo (see various ansible bootstrap guides for info).
@@ -62,10 +105,11 @@ ansible-playbook site.yml                  # apply
 >
 > **Lockout checks before the first apply:** SSH defaults to key-only
 > (`ssh_password_authentication: false`, `ssh_permit_root_login: "no"`) —
-> populate `ssh_authorized_keys` first. The firewall only accepts SSH from
-> the LAN, WireGuard, and `ssh_allowed_source_nets`; if you manage the box
-> from any other network, add its CIDR to `ssh_allowed_source_nets` in
-> `group_vars/routers.yml` or you will be cut off.
+> populate `ssh_authorized_keys` in the vault first. The firewall only
+> accepts SSH from the LAN, WireGuard, and `ssh_allowed_source_nets`; if
+> you manage the box from any other network, add its CIDR to
+> `ssh_allowed_source_nets` in `group_vars/routers/vault.yml` or you will
+> be cut off.
 
 ## Common workflows
 
@@ -136,7 +180,7 @@ Notes:
 - Reservations are written to `/etc/kea/kea-reservations.json` and merged
   into `/etc/kea/kea-dhcp4.conf` on every change — they survive
   `ansible-playbook` runs. For permanent, declarative hosts prefer
-  `dhcp_static_hosts` in `group_vars/routers.yml`.
+   `dhcp_static_hosts` in `group_vars/routers/main.yml`.
 - Reservation changes validate the config with `kea-dhcp4 -t` and restart
   `kea-dhcp4-server` (via a restricted passwordless sudo rule for `_kea`
   in `/etc/sudoers.d/dhcp-leases`), then check it came back up. Use
@@ -174,7 +218,7 @@ How it works:
 - Flushes the conntrack table so existing sessions are torn down
   immediately instead of lingering until timeout.
 - The WAN interface defaults to `wan_interface` from
-  `group_vars/routers.yml` (written to `/etc/default/protective_shell`).
+   `group_vars/routers/main.yml` (written to `/etc/default/protective_shell`).
 - The block is **runtime-only**: a reboot, or any `ansible-playbook` run
   (the managed `/etc/nftables.conf` starts with `flush ruleset`), clears
   it automatically. The `counter` on each drop rule lets you watch
@@ -261,8 +305,8 @@ How it works:
 
 
 1. On your client: `wg genkey | tee client.key | wg pubkey > client.pub`
-2. Add to `group_vars/routers.yml` (there is no per-peer `address` —
-   `allowed_ips` is what routes to the peer):
+2. Add the peer to the vault — `ansible-vault edit group_vars/routers/vault.yml`
+   (there is no per-peer `address` — `allowed_ips` is what routes to the peer):
    ```yaml
    wireguard_peers:
      - name: laptop

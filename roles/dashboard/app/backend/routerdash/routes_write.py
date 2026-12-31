@@ -368,7 +368,8 @@ def generate_peer(
     lan_only = settings.lan_network or "<lan-network>"
 
     group_vars_snippet = (
-        "# append under wireguard_peers: in group_vars/routers.yml\n"
+        "# append under wireguard_peers: in group_vars/routers/vault.yml\n"
+        "# (edit with: ansible-vault edit group_vars/routers/vault.yml)\n"
         f'  - name: {name}\n'
         f'    public_key: "{public_key}"\n'
         f'    allowed_ips: "{allowed}"\n'

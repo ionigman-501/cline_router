@@ -3,7 +3,7 @@
 Mantine (React) SPA + FastAPI backend for controlling the router from a
 browser. Everything for the dashboard lives in this role: app source under
 `app/`, deployment logic under `tasks/`, and its own tunables in
-`defaults/main.yml` (override in `group_vars/routers.yml` only if needed).
+`defaults/main.yml` (override in `group_vars/routers/main.yml` only if needed).
 
 **Security model:** bound to the LAN IP only (never WAN), HTTPS via a
 private on-box CA, mandatory TOTP 2FA with backup codes, argon2id password
@@ -104,7 +104,7 @@ so both URLs validate once the CA is trusted. Rotation: delete
 
 - uvicorn binds **only** `dashboard_bind_address` (LAN IP, default
   `{{ lan_ip }}`).
-- `firewall_lan_tcp_allowed: [8443]` in `group_vars/routers.yml` opens the
+- `firewall_lan_tcp_allowed: [8443]` in `group_vars/routers/main.yml` opens the
   port on LAN input; the drop-default firewall keeps it off the WAN. If you
   change `dashboard_port`, update that list too.
 

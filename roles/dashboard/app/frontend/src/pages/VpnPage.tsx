@@ -69,7 +69,7 @@ function BundleDisplay({ bundle }: { bundle: WgPeerBundle }) {
       <div>
         <Group mb={4}>
           <Text fw={600} size="sm">
-            Ansible — paste into group_vars/routers.yml, then apply
+            Ansible — paste into group_vars/routers/vault.yml, then apply
           </Text>
           <CopyButton value={bundle.group_vars_snippet} label="snippet" />
         </Group>
@@ -144,7 +144,7 @@ export default function VpnPage() {
 
       {!data.enabled ? (
         <Alert color="blue" variant="light" title="WireGuard is disabled">
-          Set <Code>wireguard_enabled: true</Code> in group_vars/routers.yml,
+          Set <Code>wireguard_enabled: true</Code> in group_vars/routers/main.yml,
           apply <Code>--tags wireguard</Code>, then re-run{' '}
           <Code>--tags dashboard</Code> to refresh the app environment.
         </Alert>

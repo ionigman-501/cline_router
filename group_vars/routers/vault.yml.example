@@ -1,0 +1,48 @@
+---
+# ============================================================
+# Vault template — host-identifying values and secrets
+# ============================================================
+# This file documents the schema only. Create your real file from it:
+#
+#   cp group_vars/routers/vault.yml.example group_vars/routers/vault.yml
+#   $EDITOR group_vars/routers/vault.yml       # fill in your values
+#   ansible-vault encrypt group_vars/routers/vault.yml
+#
+# vault.yml is git-ignored — never commit it, not even encrypted.
+# Afterwards edit it with: ansible-vault edit group_vars/routers/vault.yml
+# See the README "Vault setup" section for password handling.
+
+# --- Network interfaces ---
+# On Debian 13 predictable names are typically enp2s0f0 / enp2s0f1 for the
+# Intel X550-T2 (PCI slot 2). Run `ip link` on the box to confirm before
+# applying. *_mac pin the hardware address via `hwaddress ether` in
+# /etc/network/interfaces (belt & braces against port-name drift); leave
+# empty ("") to skip pinning. A wrong MAC here breaks the interface.
+wan_interface: enp2s0f0
+lan_interface: enp2s0f1
+wan_mac: "aa:bb:cc:dd:ee:01"
+lan_mac: "aa:bb:cc:dd:ee:02"
+
+# --- SSH access ---
+# When non-empty, sshd only allows these users (AllowUsers). Must include
+# the Ansible management user (ansible_user from inventory/hosts.yml).
+ssh_allow_users: [youruser]
+# Networks allowed to reach SSH (in addition to LAN and WireGuard) when
+# ssh_wan_exposed=false. If you manage the box from a network other than
+# the LAN, add its CIDR here BEFORE applying, or you will be locked out.
+ssh_allowed_source_nets: [192.0.2.0/24]
+# ssh_authorized_keys:
+#   - "ssh-ed25519 AAAA... you@laptop"
+
+# --- WireGuard ---
+# Leave wireguard_private_key empty to have the playbook generate a keypair
+# on first run. NEVER keep a real private key or peer preshared_key in the
+# plaintext group_vars/routers/main.yml.
+wireguard_private_key: ""
+wireguard_peers: []
+# There is no per-peer `address` — allowed_ips is what routes to the peer.
+#  wireguard_peers:
+#    - name: laptop
+#      public_key: "PEER_PUBLIC_KEY"
+#      allowed_ips: "10.44.0.2/32"
+#      preshared_key: "optional, keep here in the vault"

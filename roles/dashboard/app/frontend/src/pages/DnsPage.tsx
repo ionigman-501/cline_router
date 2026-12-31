@@ -114,7 +114,7 @@ export default function DnsPage() {
       </Group>
       <Text size="sm" c="dimmed" mt="-md">
         Authoritative zones served by BIND on the router (managed by Ansible —
-        edit <Code>group_vars/routers.yml</Code>, not the zone files).
+        edit <Code>group_vars/routers/main.yml</Code>, not the zone files).
       </Text>
       <ZoneCard title="Forward zone" zone={data.forward} />
       <ZoneCard title="Reverse zone" zone={data.reverse} />

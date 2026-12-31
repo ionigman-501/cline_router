@@ -4,7 +4,7 @@
 # Everything lives in this role: app source under app/,
 # deployed artifacts under /opt/routerdash, state under
 # /var/lib/routerdash, config under /etc/routerdash.
-# Override any of these in group_vars/routers.yml if needed.
+# Override any of these in group_vars/routers/main.yml if needed.
 # ============================================================
 
 # --- Service endpoint ---

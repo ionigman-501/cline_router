@@ -9,7 +9,7 @@
     fail_msg: >-
       WAN ({{ wan_interface }}) and/or LAN ({{ lan_interface }}) is missing
       from the target's interfaces ({{ ansible_interfaces | join(', ') }}).
-      Check `ip link` on the box and group_vars/routers.yml before applying.
+      Check `ip link` on the box and group_vars/routers/vault.yml before applying.
     quiet: true
 
 - name: Verify static WAN settings are complete
@@ -19,7 +19,7 @@
       - wan_gateway is defined and wan_gateway | length > 0
     fail_msg: >-
       wan_method is '{{ wan_method }}' but wan_address/wan_gateway are not
-      set in group_vars/routers.yml.
+      set in group_vars/routers/main.yml.
     quiet: true
   when: wan_method != 'dhcp'
 

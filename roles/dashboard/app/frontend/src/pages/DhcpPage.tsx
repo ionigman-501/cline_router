@@ -313,7 +313,7 @@ export default function DhcpPage() {
             <Text size="xs" c="dimmed" mt="xs">
               Runtime reservations survive playbook runs. For permanent,
               declarative hosts prefer <code>dhcp_static_hosts</code> in
-              group_vars/routers.yml. Restarting kea-dhcp4-server briefly
+              group_vars/routers/main.yml. Restarting kea-dhcp4-server briefly
               interrupts DHCP.
             </Text>
           </>
